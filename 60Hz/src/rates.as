@@ -1,0 +1,17 @@
+// Rate conversion is applied once, after frame 53 initializes the native constants.
+// Distances are per tick. Counts are whole ticks. The collision loop still
+// covers at least as many substeps per second as in the 25 Hz version.
+_root.simHz=60;
+var hzRatio=25/60;
+var perTick=["BULLETSPEED","LASERSPEED","FRAGSPEED","HOMINGSPEED","MINESPEED","REMOTESPEED","REMOTETURNSPEED","GATLINGSPEED"];
+var ticks=["BULLETLIFETIME","LASERLIFETIME","FRAGLIFETIME","DEATHRAYLIFETIME","HOMINGLIFETIME","REMOTELIFETIME","GATLINGLIFETIME",
+   "CRATESPAWNTIMEBASE","CRATESPAWNTIMERANDOM","CRATESPAWNMAZESIZESCALE","MINEDEADLY","GATLINGDEADLY",
+   "NUMBEROFFRAMESBEFOREEND","NUMBEROFFRAMESFROZEN","NUMBEROFFRAMESBEFORERESET","DEATHRAYWARMUPTIME",
+   "HOMINGSTARTUPTIME","MINEHIDETIME","MINEDETONATETIME","GATLINGSPINSPEED","ELTOROCHARGETIME","ELTOROSNORTTIME","ELTORORUNTIME","crateTimer"];
+for(var k=0;k<perTick.length;k++) { _root[perTick[k]]*=hzRatio; }
+for(var k=0;k<ticks.length;k++) { _root[ticks[k]]=Math.round(_root[ticks[k]]/hzRatio); }
+_root.BULLETHITCHECKINTERVALS=3;
+_root.GATLINGHITCHECKINTERVALS=3;
+_root.LASERHITCHECKINTERVALS=30;
+_root.LASERSPEED=560/_root.LASERLIFETIME;
+_root.FRAGHITCHECKINTERVALS=3;

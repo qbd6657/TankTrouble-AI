@@ -1,0 +1,32 @@
+# Local saves, diagnostics, tool caches
+/回放-Replays/
+/60Hz/回放-Replays/
+/备份-Backups/
+/build/
+/dist/
+__pycache__/
+*.py[cod]
+*.log
+*.sol
+*.tmp
+*.zip
+*.7z
+*.rar
+.env
+.env.*
+/launcher/python-path.txt
+# Local game, runtime, weights and other third-party code
+/游戏-Game/
+/Ruffle/
+/60Hz/Assets/
+/模型-Models/共享-Shared/
+/模型-Models/*/Rust Bot/
+*.exe
+*.dll
+*.swf
+*.wasm
+*.bin
+# Generated model code. Keep the import stubs under /60Hz.
+*.avm1
+/模型-Models/60Hz/*/brain.mjs
+
