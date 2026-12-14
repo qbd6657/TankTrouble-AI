@@ -1,13 +1,31 @@
-# 来源和发行范围
+# TankTrouble AI · 第三方来源 / Credits
 
-本仓库整理的是本地 AI 控制器、适配层、工具和测试。项目与原游戏及下列上游项目没有官方隶属关系。
+## 对战 AI 与来源
 
-| 来源 | 本项目使用方式 | GitHub 源码包 |
-| --- | --- | --- |
-| [《坦克动荡2》4399 页面](https://www.4399.com/flash/137953.htm) | 兼容 v4.0 的游戏、素材和内置 Laika。本机基础文件还包含 Ruffle 兼容性修正 | 不附游戏、素材或生成的 SWF |
-| [Ruffle](https://github.com/ruffle-rs/ruffle) | 本地 Flash 播放器 | 不附播放器。整合包保留随附说明和许可证 |
-| [Killfield](https://github.com/Cichlider/killfield) | Hybrid 系列推理代码、编码器和两套权重 | 不附外部代码、二进制或权重。本机副本的 LICENSE 说明了其源码的 MIT 条款及适用范围 |
-| [TankTrouble Rust](https://github.com/SadlorMoon/tank-trouble-rust) | Python 规则对手及其本地适配版本 | 不附第三方引擎。当前本机副本未提供明确的再分发许可 |
-| [JPEXS Free Flash Decompiler](https://github.com/jindrapetrik/jpexs-decompiler) | 构建时调用 FFDec 导入 AS2 脚本 | 工具另行安装 |
+| 对手 | 来源与适配 |
+| --- | --- |
+| 初代、一代 | 本项目原创的本地规则控制器，分别适配 25 Hz 和 60 Hz |
+| Hybrid、Hybrid Night2 | 移植自 [Cichlider / Killfield](https://github.com/Cichlider/killfield)。两套策略权重共用状态编码器，特殊道具阶段由一代接管 |
+| Rust Bot | 移植自 [SadlorMoon / TankTrouble Rust](https://github.com/SadlorMoon/tank-trouble-rust) 的 Python 规则控制器，适配两版的场景输入和动作时序 |
+| Laika | [《坦克动荡2》](https://www.4399.com/flash/137953.htm) 内置 AI |
 
-初代和一代指本项目的两套原创规则控制器。移植的模型、原游戏、素材和播放器各有独立来源。未为整个项目擅自指定开源许可证。公开发布前，请单独确认准备发布的代码及其他文件的授权范围。不要把本机整合包作为 GitHub 附件直接公开。
+游戏通过 [Ruffle](https://github.com/ruffle-rs/ruffle) 运行。详见 [第三方来源](THIRD_PARTY.md)。
+
+## AI opponents and credits
+
+| Opponent | Origin and integration |
+| --- | --- |
+| Original and Gen 1 | Rule-based controllers developed for this project, with separate 25 Hz and 60 Hz implementations |
+| Hybrid and Hybrid Night2 | Ported from [Cichlider / Killfield](https://github.com/Cichlider/killfield). The two policies share a state encoder. Gen 1 handles special weapons |
+| Rust Bot | Adapted from the Python controller in [SadlorMoon / TankTrouble Rust](https://github.com/SadlorMoon/tank-trouble-rust), with observation and timing adjustments for each simulation rate |
+| Laika | The built-in AI from [Tank Trouble 2](https://www.4399.com/flash/137953.htm) |
+
+The game runs in [Ruffle](https://github.com/ruffle-rs/ruffle). See [third-party credits](THIRD_PARTY.md).
+
+## 运行与构建 / Runtime and build tools
+
+- [Ruffle](https://github.com/ruffle-rs/ruffle) · Windows 播放器，随附许可文件见 `Ruffle/LICENSE.md`。The Windows bundle includes the player and its license.
+- [Killfield](https://github.com/Cichlider/killfield) · 推理代码、编码器与模型权重。See `模型-Models/共享-Shared/Hybrid/LICENSE` for the scope of the upstream source license.
+- [JPEXS FFDec](https://github.com/jindrapetrik/jpexs-decompiler) · 用于构建游戏端脚本。Required only when rebuilding the game scripts.
+
+本项目为非官方扩展，原游戏和第三方组件的权利归各自所有者。This unofficial project is independent of the original developers. Third-party materials belong to their respective owners.

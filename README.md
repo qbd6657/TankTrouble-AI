@@ -8,6 +8,8 @@
 
 **初代和一代是本项目原创的规则控制器。** 它们读取场上局面、预测移动和碰撞，再输出与玩家相同的移动、转向和开火按键。对局不调用大语言模型，不需要 API 密钥。
 
+**[下载 Windows 完整版 · 25 Hz + 60 Hz](https://github.com/qbd6657/TankTrouble-AI/releases/latest/download/TankTrouble-AI-Windows.zip)**　包含游戏、播放器和全部对手。解压后安装 Node.js，使用 Rust Bot 还需 Python 3。
+
 ## 从哪里开始
 
 | 手上的文件 | 第一步 |
@@ -61,9 +63,16 @@ node 60Hz/tests/compare.mjs 60Hz 66 --aim
 | [60Hz/shared](60Hz/shared) | 60 Hz 游戏端及后台共用的地图、状态和道具逻辑 |
 | [60Hz/tests](60Hz/tests) | 可复现的场景测试和对战模拟 |
 
-## 来源与公开范围
+## 对战 AI 与来源
 
-本项目是非官方的本地 AI 对战扩展。游戏、Laika、Ruffle、外部模型与本项目原创控制器的来源分别列在 [第三方说明](THIRD_PARTY.md)。GitHub 源码包不含游戏本体、播放器、外部权重、第三方引擎、个人回放或本机配置。
+| 对手 | 来源与适配 |
+| --- | --- |
+| 初代、一代 | 本项目原创的本地规则控制器，分别适配 25 Hz 和 60 Hz |
+| Hybrid、Hybrid Night2 | 移植自 [Cichlider / Killfield](https://github.com/Cichlider/killfield)。两套策略权重共用状态编码器，特殊道具阶段由一代接管 |
+| Rust Bot | 移植自 [SadlorMoon / TankTrouble Rust](https://github.com/SadlorMoon/tank-trouble-rust) 的 Python 规则控制器，适配两版的场景输入和动作时序 |
+| Laika | [《坦克动荡2》](https://www.4399.com/flash/137953.htm) 内置 AI |
+
+游戏通过 [Ruffle](https://github.com/ruffle-rs/ruffle) 运行。详见 [第三方来源](THIRD_PARTY.md)。
 
 ---
 
@@ -72,6 +81,8 @@ node 60Hz/tests/compare.mjs 60Hz 66 --aim
 Play against a local AI, watch two controllers compete, or replay a finished match. This unofficial Tank Trouble extension supports the original 25 Hz simulation and a separate 60 Hz version.
 
 **Original (初代) and Gen 1 (一代) are two rule-based controllers developed for this project.** They predict movement and collisions from the game state and issue the same movement, steering and firing inputs available to a player. Both run locally without a language model or API key.
+
+**[Download the Windows bundle · 25 Hz + 60 Hz](https://github.com/qbd6657/TankTrouble-AI/releases/latest/download/TankTrouble-AI-Windows.zip)** — Includes the game, player and all opponents. Install Node.js and, for Rust Bot, Python 3.
 
 ### Getting started
 
@@ -123,6 +134,13 @@ The last command runs 20 matches across 10 maps, swapping spawn positions on eac
 | [60Hz/shared](60Hz/shared) | Shared map, state and item logic |
 | [60Hz/tests](60Hz/tests) | Scenario tests and match simulations |
 
-### Credits and distribution
+## AI opponents and credits
 
-See [third-party notes](THIRD_PARTY.md) for the game, Laika, Ruffle and external models. This repository excludes the game assets, player, external weights, third-party engines, personal replays and machine-specific settings.
+| Opponent | Origin and integration |
+| --- | --- |
+| Original and Gen 1 | Rule-based controllers developed for this project, with separate 25 Hz and 60 Hz implementations |
+| Hybrid and Hybrid Night2 | Ported from [Cichlider / Killfield](https://github.com/Cichlider/killfield). The two policies share a state encoder. Gen 1 handles special weapons |
+| Rust Bot | Adapted from the Python controller in [SadlorMoon / TankTrouble Rust](https://github.com/SadlorMoon/tank-trouble-rust), with observation and timing adjustments for each simulation rate |
+| Laika | The built-in AI from [Tank Trouble 2](https://www.4399.com/flash/137953.htm) |
+
+The game runs in [Ruffle](https://github.com/ruffle-rs/ruffle). See [third-party credits](THIRD_PARTY.md).

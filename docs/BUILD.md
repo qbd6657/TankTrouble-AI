@@ -60,4 +60,4 @@ python tools/package.py
 python tools/package.py --local
 ```
 
-默认输出 `dist/坦克动荡-TankTrouble-GitHub.zip`。仅收录指定的源码、说明和测试，排除原始存档、可执行文件、外部引擎、权重和本机路径。解压后在顶层 README 所在目录初始化 Git 仓库。第二条命令需要完整本机资源，输出 `dist/坦克动荡-TankTrouble.zip`，供个人备份与迁移。两种包都不含回放或构建工具。
+第一条命令生成源码包。第二条命令需要完整运行资源，生成包含双版本和全部对手的 Windows 整合包。
