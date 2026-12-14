@@ -7,7 +7,7 @@ onEnterFrame=function()
       var left=tank.KEYTURNLEFT;
       var right=tank.KEYTURNRIGHT;
       var direction;
-      if(_root.modelOpponent=="rust" && _root.chatgptMode=="self" && tank.playerNumber==1)
+      if(_root.modelOpponent=="rust" && _root.localMatchMode=="self" && tank.playerNumber==1)
       {
          direction=tank.AI.modelRemoteTurn();
       }

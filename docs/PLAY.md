@@ -4,7 +4,7 @@
 2. 安装 Node.js，并确保终端能运行 `node --version`。Rust Bot 另需可用的 `python` 命令。若使用自定义解释器，可在 `launcher/python-path.txt` 单独写入本机 Python 可执行文件路径。该文件不会随包发布。
 3. 从根目录启动。25 Hz 入口为 `坦克动荡-TankTrouble-25Hz.exe`，60 Hz 入口为 `坦克动荡-TankTrouble-60Hz.exe`。新版本替换文件后需退出并重新启动对应游戏。
 
-25 Hz 的本地控制器已经编入 `游戏-Game/TankTroubleChatGPT.swf`。60 Hz 的本地 AI 依赖后台服务，若提示服务未启动，先检查 Node.js 和目录结构。60 Hz 异常日志在 `60Hz/worker-errors.log`。两种启动器分别保存正常窗口的位置、大小和最大化状态，记录位于 `%LOCALAPPDATA%/TankTrouble/window-25Hz.txt` 和 `window-60Hz.txt`。
+25 Hz 的本地控制器已经编入 `游戏-Game/TankTroubleAI.swf`。60 Hz 的本地 AI 依赖后台服务，若提示服务未启动，先检查 Node.js 和目录结构。60 Hz 异常日志在 `60Hz/worker-errors.log`。两种启动器分别保存正常窗口的位置、大小和最大化状态，记录位于 `%LOCALAPPDATA%/TankTrouble/window-25Hz.txt` 和 `window-60Hz.txt`。
 
 ## 回放
 

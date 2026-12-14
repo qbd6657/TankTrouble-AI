@@ -66,7 +66,7 @@ function hzSnapshot(remote)
       hzWeapon=myTank.currentWeapon;
    }
    var world=remote==3 ? hzWorld(scene) : hzFrame.world;
-   return [["AI",botTick,hzGeneration,myTank.playerNumber,_root.SCALE,_root.settingsMaxBullets,_root.chatgptMode,
+   return [["AI",botTick,hzGeneration,myTank.playerNumber,_root.SCALE,_root.settingsMaxBullets,_root.localMatchMode,
       _root.localReplayCount,remote,hzDesired,myTank.modelAppliedControls,modelCurrent.tick,hzVeto,hzQueued].join(","),map,hull,world].join("|");
 }
 function hzConnect()
@@ -112,7 +112,7 @@ function hzBegin()
    var tick=same ? frame.id+Math.max(1,now-frame.time) : 1;
    frame={time:now,id:tick,maze:_root.maze};
    scene.hzSharedFrame=frame;
-   var dual=_root.chatgptMode=="self";
+   var dual=_root.localMatchMode=="self";
    var first=dual ? 0 : 1;
    for(var i=first;i<2;i++)
    {
@@ -131,7 +131,7 @@ function hzBegin()
    }
    frame.world=hzWorld(scene);
    frame.centers=[{x:scene.tank0._x,y:scene.tank0._y},{x:scene.tank1._x,y:scene.tank1._y}];
-   if(_root.chatgptMode=="watch")
+   if(_root.localMatchMode=="watch")
    {
       // Whichever actor is processed first opens the same pre-movement frame.
       var nativeTank=scene.tank0;
@@ -213,7 +213,7 @@ function hzPoll(remote)
    return mask;
 }
 // Native Laika uses frame counts for its look-ahead and goal duration.
-if(_root.chatgptMode=="watch" && this._name=="laikaController0")
+if(_root.localMatchMode=="watch" && this._name=="laikaController0")
 {
    MAXTIMETODODGEBULLET=180;
    MAXTIMETODODGEGATLINGBULLET=180;
@@ -273,8 +273,8 @@ function hzRemote(missile)
    hzBegin();
    return hzPoll(1);
 }
-if(((_root.chatgptMode=="human" || _root.chatgptMode=="watch") && this._name=="laikaController1") ||
-   (_root.chatgptMode=="self" && (this._name=="chatgptController0" || this._name=="chatgptController1")))
+if(((_root.localMatchMode=="human" || _root.localMatchMode=="watch") && this._name=="laikaController1") ||
+   (_root.localMatchMode=="self" && (this._name=="localAIController0" || this._name=="localAIController1")))
 {
    var hzQueued=0;
    var hzFrame;

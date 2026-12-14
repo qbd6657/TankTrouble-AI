@@ -28,7 +28,7 @@ function hzExactAim(actual,planned)
 {
    return Math.abs((actual-planned+540)%360-180)<0.0001;
 }
-if(_root.chatgptMode!="replay")
+if(_root.localMatchMode!="replay")
 {
    var hzFireAccepted=fireWeapon;
    fireWeapon=function(owner,weapon)

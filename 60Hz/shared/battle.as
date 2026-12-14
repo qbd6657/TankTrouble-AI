@@ -1,28 +1,28 @@
-if(_root.chatgptMode == "human" || _root.chatgptMode == "watch" || _root.chatgptMode == "self")
+if(_root.localMatchMode == "human" || _root.localMatchMode == "watch" || _root.localMatchMode == "self")
 {
    function attachSpectatorTank(number)
    {
       var tank = _root.game["tank"+number];
       if(tank==undefined || tank.AI!=undefined) { return; }
-      var name = (_root.chatgptMode == "self" ? "chatgptController" : "laikaController")+number;
-      var linkage = _root.chatgptMode == "self" && number == 1 && !_root.modelOpponent ? "tankTroubleAIInitial" : "tankTroubleAI";
+      var name = (_root.localMatchMode == "self" ? "localAIController" : "laikaController")+number;
+      var linkage = _root.localMatchMode == "self" && number == 1 && !_root.modelOpponent ? "tankTroubleAIInitial" : "tankTroubleAI";
       var ai = _root.game.attachMovie(linkage,name,_root.game.getNextHighestDepth());
       tank.AI = ai;
       ai.myTank = tank;
       ai.myMaze = _root.maze;
-      if(_root.chatgptMode == "self") { tank.mouseTank=false; }
+      if(_root.localMatchMode == "self") { tank.mouseTank=false; }
    }
    var patchOriginalDeploy = deployTank;
    deployTank = function(position, number, scale)
    {
       patchOriginalDeploy(position,number,scale);
-      if(_root.chatgptMode == "self" || (_root.chatgptMode == "watch" && number == 0))
+      if(_root.localMatchMode == "self" || (_root.localMatchMode == "watch" && number == 0))
       {
          attachSpectatorTank(number);
       }
    };
-   if(_root.chatgptMode == "watch" || _root.chatgptMode == "self") { attachSpectatorTank(0); }
-   if(_root.chatgptMode == "self")
+   if(_root.localMatchMode == "watch" || _root.localMatchMode == "self") { attachSpectatorTank(0); }
+   if(_root.localMatchMode == "self")
    {
       attachSpectatorTank(1);
       _root.scopeCross.removeMovieClip();

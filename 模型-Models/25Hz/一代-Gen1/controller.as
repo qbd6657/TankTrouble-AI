@@ -786,7 +786,7 @@ function botShotIntent(enemy, standing, sight)
    var ready=_root.weaponReady(myTank,myTank.currentWeapon) && botCanSpend(0);
    if(myTank.currentWeapon=="laser" && ready && !botLaserLockSafe()) { return undefined; }
    var pose=botCurrentPose();
-   var phase=_root.chatgptMode=="self" ? myTank.playerNumber : 0;
+   var phase=_root.localMatchMode=="self" ? myTank.playerNumber : 0;
    var scan=ready && (botTick==botRearmFrame || (botTick+phase)%2==1);
    var activePlan=botShotPlan!=undefined && botTick-botShotPlan.tick<=11;
    var track;
@@ -1053,7 +1053,7 @@ function botChooseAction(enemy, standing, contact)
       (sight==undefined || sight.distance>1.45 && _root.tacticsAim(enemy,myTank._x,myTank._y).pressure<0.32))
    {
       scanned=true;
-      pickup=_root.chatgptMode=="self" ? botCratePickup(enemy,standing) : botLaserPickup(enemy,standing);
+      pickup=_root.localMatchMode=="self" ? botCratePickup(enemy,standing) : botLaserPickup(enemy,standing);
       if(pickup!=undefined && botPickupCrate.weapon=="laser")
       {
          var drive=botSteerTo(botCurrentPose(),pickup);
@@ -1168,7 +1168,7 @@ function botChooseAction(enemy, standing, contact)
       botDecision="cover";
       return botSteerTo(botCurrentPose(),botCoverGoal,true);
    }
-   if(!scanned) { pickup=_root.chatgptMode=="self" ? botCratePickup(enemy,standing) : botLaserPickup(enemy,standing); }
+   if(!scanned) { pickup=_root.localMatchMode=="self" ? botCratePickup(enemy,standing) : botLaserPickup(enemy,standing); }
    // The earlier disengagement check owns laser pursuit. Do not fall
    // back to chasing the same crate during a dangerous exchange.
    if(pickup!=undefined && botPickupCrate.weapon!="laser")
@@ -1402,8 +1402,8 @@ function botCounterfire(enemy, chosen)
    return best;
 }
 
-if(((_root.chatgptMode == "human" || _root.chatgptMode == "watch") && this._name == "laikaController1") ||
-   (_root.chatgptMode == "self" && (this._name == "chatgptController0" || this._name == "chatgptController1")))
+if(((_root.localMatchMode == "human" || _root.localMatchMode == "watch") && this._name == "laikaController1") ||
+   (_root.localMatchMode == "self" && (this._name == "localAIController0" || this._name == "localAIController1")))
 {
    var botRays=[]; var botWideTracks=[]; var botLane; var botLaneRetry=0;
    var botMotionHistory=[];

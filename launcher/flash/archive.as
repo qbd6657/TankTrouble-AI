@@ -2,8 +2,10 @@ function replayNamedPlayer(round, index)
 {
    var player=round.players[index];
    var role=player.role;
-   if(role=="chatgpt" && player.name!=undefined) { return player.name; }
-   return role=="Human" ? "Human "+(index+1) : role;
+   if(role=="Human") { return "Human "+(index+1); }
+   if(role=="Laika") { return role; }
+   // Older local controllers used a different role. Prefer their saved display name.
+   return player.name!=undefined && player.name!="" ? player.name : "LocalAI";
 }
 
 function replaySummarize(round)
@@ -108,7 +110,7 @@ function replayPlayArchiveRound(number,rank)
    _root.localPlaybackSelection=round;
    _root.localPlaybackNumber=rank;
    replayDismiss();
-   _root.chatgptMode="replay";
+   _root.localMatchMode="replay";
    if(_root.soundOn) { _root.soundClick.start(); }
    _root.gotoAndPlay("controls1Player");
 }
@@ -188,7 +190,7 @@ function replayDragUpdate(a)
 function replayShowArchive(offset)
 {
    var rows=replayArchiveRows();
-   _root.chatgptMenu._visible=false;
+   _root.localAIMenu._visible=false;
    replayDismiss();
    var archive=_root.createEmptyMovieClip("replayArchive",_root.getNextHighestDepth());
    var shade=archive.createEmptyMovieClip("shade",0);
@@ -204,7 +206,7 @@ function replayShowArchive(offset)
    replayArchiveButton(panel,"close","Close",513,14,function()
    {
       _root.replayDismiss();
-      _root.chatgptMenu._visible=true;
+      _root.localAIMenu._visible=true;
    });
    if(rows.length==0)
    {

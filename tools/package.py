@@ -30,7 +30,7 @@ def collect(local):
                   "launcher/flash/build_movie.py", "tools/package.py"))
     if local:
         files.update(("坦克动荡-TankTrouble-25Hz.exe", "坦克动荡-TankTrouble-60Hz.exe", "游戏-Game/TankTroublev40.swf",
-                      "游戏-Game/TankTroubleChatGPT.swf", "60Hz/Battle60.swf",
+                      "游戏-Game/TankTroubleAI.swf", "60Hz/Battle60.swf",
                       "Ruffle/ruffle.exe", "Ruffle/LICENSE.md", "Ruffle/README.md",
                       "模型-Models/25Hz/Rust Bot/_engine_4399.py", "模型-Models/60Hz/Rust Bot/rust60.py",
                       "模型-Models/共享-Shared/Hybrid/policy.mjs", "模型-Models/共享-Shared/Hybrid/encoder.wasm",

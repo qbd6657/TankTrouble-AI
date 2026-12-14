@@ -90,7 +90,7 @@ function syncBegin25()
    syncPlan25(g["tank"+first],frame);
    syncPlan25(g["tank"+(1-first)],frame);
 }
-if(_root.chatgptMode!="replay" && _root.TANKS==2)
+if(_root.localMatchMode!="replay" && _root.TANKS==2)
 {
    var syncLocked25=lockedControl;
    lockedControl=function(owner,weapon)

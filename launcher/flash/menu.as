@@ -13,7 +13,7 @@ function paintLocalButton(button, fill, textColor)
 }
 function addLocalButton(name, label, x, mode, width, y)
 {
-   var button = _root.chatgptMenu.createEmptyMovieClip(name,_root.chatgptMenu.getNextHighestDepth());
+   var button = _root.localAIMenu.createEmptyMovieClip(name,_root.localAIMenu.getNextHighestDepth());
    button._x = x;
    button._y = y || 0;
    button.buttonWidth = width;
@@ -48,7 +48,7 @@ function addLocalButton(name, label, x, mode, width, y)
          _root.modelOpponent=this.opponent;
          _root.modelOpponentLabel=this.opponentLabel;
       }
-      _root.chatgptMode = this.mode=="model" ? "self" : this.mode;
+      _root.localMatchMode = this.mode=="model" ? "self" : this.mode;
       if(_root.soundOn)
       {
          _root.soundClick.start();
@@ -67,13 +67,13 @@ if(_root.localReplayIndex == undefined)
    _root.localReplayCount=Number(_root.localReplayIndex.data.count) || 0;
    if(_root.localReplayIndex.data.summaries==undefined) { _root.localReplayIndex.data.summaries={}; }
 }
-_root.chatgptMode = "";
-_root.chatgptMenu = _root.createEmptyMovieClip("chatgptMenu",_root.getNextHighestDepth());
-_root.chatgptMenu._y = 446;
+_root.localMatchMode = "";
+_root.localAIMenu = _root.createEmptyMovieClip("localAIMenu",_root.getNextHighestDepth());
+_root.localAIMenu._y = 446;
 _root.modelOpponent="";
 function showModelOpponents(show)
 {
-   var menu=_root.chatgptMenu;
+   var menu=_root.localAIMenu;
    var names=["human","watchLaika","selfplay","models","replay","hybrid","night2","rust","back"];
    for(var i=0;i<names.length;i++) { menu[names[i]].removeMovieClip(); }
    if(show)
@@ -99,7 +99,7 @@ function showModelOpponents(show)
    }
 }
 showModelOpponents(false);
-_root.chatgptMenu.onEnterFrame = function()
+_root.localAIMenu.onEnterFrame = function()
 {
    if(_root._currentframe != 1)
    {

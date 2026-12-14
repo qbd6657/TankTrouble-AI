@@ -37,7 +37,7 @@ node 60Hz/tests/compare.mjs 60Hz 66 --aim
 ```powershell
 $java = (Get-Command java.exe).Source
 $ffdec = $env:FFDEC_JAR
-python launcher/flash/build_movie.py --java "$java" --ffdec "$ffdec" --input 游戏-Game/TankTroublev40.swf --output 游戏-Game/TankTroubleChatGPT.swf --work build/25
+python launcher/flash/build_movie.py --java "$java" --ffdec "$ffdec" --input 游戏-Game/TankTroublev40.swf --output 游戏-Game/TankTroubleAI.swf --work build/25
 python 60Hz/src/build60.py --java "$java" --ffdec "$ffdec" --work build/60
 ```
 

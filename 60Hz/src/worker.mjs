@@ -40,7 +40,7 @@ function init(head,grid){
     const maze=grid.split(';').map(col=>col.split(',').map(cell=>[+cell[0],+cell[1],+cell[2]]));
     if(maze.length<1||maze.length>32||maze.some(c=>c.length!==maze[0].length||c.length>32))throw Error('map size');
     const tanks=[tank(0),tank(1)];
-    const root={simHz:60,maze,TANKS:2,SCALE:+scale,settingsMaxBullets:+ammo,chatgptMode:mode,localReplayCount:+round||0,
+    const root={simHz:60,maze,TANKS:2,SCALE:+scale,settingsMaxBullets:+ammo,localMatchMode:mode,localReplayCount:+round||0,
       tacticsFrame:0,tacticsKnownMines:{},game:{tank0:tanks[0],tank1:tanks[1],mazebg:{},localToGlobal(){}},
       weaponReady:(t,w)=>w==='bullet'?t.bulletsFired<root.settingsMaxBullets:w===t.currentWeapon && t.ready,
       BULLETHITCHECKINTERVALS:3,BULLETSPEED:1.875,DEATHRAYLIFETIME:72,DEATHRAYWARMUPTIME:36,FRAGDEADLY:0,

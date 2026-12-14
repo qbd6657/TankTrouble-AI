@@ -579,7 +579,7 @@ function botShotIntent(enemy, standing, sight)
    var ready=_root.weaponReady(myTank,myTank.currentWeapon) && botCanSpend(0);
    if(myTank.currentWeapon=="laser" && ready && !botLaserLockSafe()) { return undefined; }
    var pose=botCurrentPose();
-   var phase=_root.chatgptMode=="self" ? myTank.playerNumber : 0;
+   var phase=_root.localMatchMode=="self" ? myTank.playerNumber : 0;
    var scan=ready && (botTick+phase)%2==1;
    var activePlan=botShotPlan!=undefined && botTick-botShotPlan.tick<=26;
    var track;
@@ -842,7 +842,7 @@ function botChooseAction(enemy, standing, contact)
       botDecision="cover";
       return botSteerTo(botCurrentPose(),botCoverGoal,true);
    }
-   var pickup=_root.chatgptMode=="self" ? botCratePickup(enemy,standing) : botLaserPickup(enemy,standing);
+   var pickup=_root.localMatchMode=="self" ? botCratePickup(enemy,standing) : botLaserPickup(enemy,standing);
    if(pickup!=undefined)
    {
       botDecision="pickup";
@@ -902,8 +902,8 @@ function botFireOnMove(enemy, action)
    return botSafety(botTracks,action.move,action.turn,3,7)>1.7;
 }
 
-if(((_root.chatgptMode == "human" || _root.chatgptMode == "watch") && this._name == "laikaController1") ||
-   (_root.chatgptMode == "self" && (this._name == "chatgptController0" || this._name == "chatgptController1")))
+if(((_root.localMatchMode == "human" || _root.localMatchMode == "watch") && this._name == "laikaController1") ||
+   (_root.localMatchMode == "self" && (this._name == "localAIController0" || this._name == "localAIController1")))
 {
    var botTick = 0;
    var botRayIndex = 0;

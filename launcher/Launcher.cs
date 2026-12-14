@@ -32,7 +32,7 @@ internal static class TankTroubleLauncher
     {
         string projectDirectory = AppDomain.CurrentDomain.BaseDirectory;
         string gameDirectory = Path.Combine(projectDirectory, "游戏-Game") + Path.DirectorySeparatorChar;
-        string movieName = "TankTroubleChatGPT.swf";
+        string movieName = "TankTroubleAI.swf";
         string movie = Path.Combine(gameDirectory, movieName);
         string player = Path.Combine(projectDirectory, "Ruffle", "ruffle.exe");
 

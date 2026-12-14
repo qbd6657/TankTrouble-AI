@@ -4,7 +4,7 @@ import {workerData} from 'node:worker_threads';
 const root=workerData?.root || process.argv[2];
 const hz=workerData?.hz || process.argv[3];
 if(!['25Hz','60Hz'].includes(hz))throw Error('Unknown rate');
-const movie=hz==='25Hz'?['游戏-Game','TankTroubleChatGPT.swf']:['60Hz','Battle60.swf'];
+const movie=hz==='25Hz'?['游戏-Game','TankTroubleAI.swf']:['60Hz','Battle60.swf'];
 const base=path.join(root,...(hz==='60Hz'?['60Hz']:[]),'回放-Replays');
 const target=path.join(root,'回放-Replays',hz);
 const source=path.join(base,'localhost',...path.resolve(root,...movie).slice(path.parse(path.resolve(root)).root.length).split(path.sep).map(encodeURIComponent));

@@ -8,7 +8,7 @@ def read(base,*names):
     return '\n'.join((home/base/(n+'.as')).read_text(encoding='utf8') for n in names)
 for d in ('初代-Original','一代-Gen1'):
     logic=read(d,'controller')
-    a=logic.index('if(((_root.chatgptMode')
+    a=logic.index('if(((_root.localMatchMode')
     pre,init=logic[:a],logic[a:]
     init=init[init.index('{')+1:init.rindex('}')]
     body=pre+read(d,'maneuvers','laser','arsenal','relocation',*(['duel','position','planning'] if d=='一代-Gen1' else []))

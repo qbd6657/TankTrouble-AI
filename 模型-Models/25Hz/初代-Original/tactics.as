@@ -464,7 +464,7 @@ function tacticsSetupHud()
    tacticsUpdateHud();
 }
 
-if(_root.chatgptMode!="replay")
+if(_root.localMatchMode!="replay")
 {
    _root.tacticsFrame=0;
    var tacticsOriginalSetup=setupBattle;

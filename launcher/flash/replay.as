@@ -1,8 +1,7 @@
 function replayPlayerType(tank)
 {
    if(tank.username=="一代" || tank.username=="初代" || tank.username=="Hybrid" ||
-      tank.username=="Hybrid Night2" || tank.username=="Rust Bot" ||
-      tank.username=="chatgpt" || tank.username=="chatgpt1" || tank.username=="chatgpt2") { return "chatgpt"; }
+      tank.username=="Hybrid Night2" || tank.username=="Rust Bot") { return "LocalAI"; }
    if(tank.AI!=undefined || tank.username=="Laika") { return "Laika"; }
    return "Human";
 }
@@ -15,7 +14,7 @@ function replayStartRound()
       grid[x]=[];
       for(var y=0;y<_root.maze[x].length;y++) { grid[x][y]=_root.maze[x][y].concat(); }
    }
-   _root.localReplayRound={version:2,startedAt:(new Date()).getTime(),mode:_root.chatgptMode,maze:grid,scale:_root.SCALE,
+   _root.localReplayRound={version:2,startedAt:(new Date()).getTime(),mode:_root.localMatchMode,maze:grid,scale:_root.SCALE,
       players:[],frames:[],events:[],winner:-1,roundSize:_root.TANKS};
 }
 function replayProjectileSymbol(name)
@@ -400,7 +399,7 @@ function replayOpen(round, number)
    };
 }
 
-if(_root.chatgptMode=="replay")
+if(_root.localMatchMode=="replay")
 {
    replayOpen(_root.localPlaybackSelection,_root.localPlaybackNumber);
    _root.localPlaybackSelection=undefined;

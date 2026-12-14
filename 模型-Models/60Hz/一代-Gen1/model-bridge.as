@@ -181,7 +181,7 @@ function modelWallControls(buttons)
 
 function applyExternalModel()
 {
-   if(_root.modelOpponent=="" || _root.modelOpponent==undefined || myTank.playerNumber!=1 || _root.chatgptMode!="self") { return false; }
+   if(_root.modelOpponent=="" || _root.modelOpponent==undefined || myTank.playerNumber!=1 || _root.localMatchMode!="self") { return false; }
    var port=Number(_root.modelPort);
    if(!port || port<1024) { modelStatus("模型服务未启动"); return true; }
    if(modelSocket==undefined || !modelConnected && botTick-modelConnectTick>75)
