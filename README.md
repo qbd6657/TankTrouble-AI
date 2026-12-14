@@ -1,8 +1,12 @@
-# 坦克动荡 TankTrouble AI · 双帧率 AI 对战
+# 坦克动荡 TankTrouble AI · 双帧率 AI 对战 / Local AI Battles at 25 and 60 Hz
+
+[简体中文](#zh) · [English](#english)
+
+<a id='zh'></a>
 
 这个项目给《坦克动荡》增加了可与人类交手、彼此对战和复盘的本地 AI。保留 25 Hz 原生游戏时钟，同时提供独立的 60 Hz 版本。两个版本都能观战 **一代 vs 初代**，也能让一代挑战游戏内置的 Laika 或三个移植对手。
 
-**初代和一代是本项目原创的规则控制器。** 它们读取场上局面、预测移动和碰撞，再输出与玩家相同的移动、转向和开火按键。代码中的 `chatgpt` 是沿用的内部标识。对局不调用大语言模型，不需要 API 密钥。
+**初代和一代是本项目原创的规则控制器。** 它们读取场上局面、预测移动和碰撞，再输出与玩家相同的移动、转向和开火按键。对局不调用大语言模型，不需要 API 密钥。
 
 ## 从哪里开始
 
@@ -60,3 +64,65 @@ node 60Hz/tests/compare.mjs 60Hz 66 --aim
 ## 来源与公开范围
 
 本项目是非官方的本地 AI 对战扩展。游戏、Laika、Ruffle、外部模型与本项目原创控制器的来源分别列在 [第三方说明](THIRD_PARTY.md)。GitHub 源码包不含游戏本体、播放器、外部权重、第三方引擎、个人回放或本机配置。
+
+---
+
+## English
+
+Play against a local AI, watch two controllers compete, or replay a finished match. This unofficial Tank Trouble extension supports the original 25 Hz simulation and a separate 60 Hz version.
+
+**Original (初代) and Gen 1 (一代) are two rule-based controllers developed for this project.** They predict movement and collisions from the game state and issue the same movement, steering and firing inputs available to a player. Both run locally without a language model or API key.
+
+### Getting started
+
+- **From source** — Run the headless tests below with Python 3 and Node.js. The [build guide](docs/BUILD.md) lists the additional files needed to run the full game.
+- **With a complete Windows installation** — Extract the entire folder, install Node.js and launch `坦克动荡-TankTrouble-25Hz.exe` or `坦克动荡-TankTrouble-60Hz.exe`. Rust Bot also requires Python 3.
+- **For developers** — Read about [AI decisions and timing](docs/AI.md), browse the [controllers](模型-Models/README.md), or see how to [integrate another model](docs/PORTING.md). The detailed guides are in Chinese.
+
+### Play and spectate
+
+- **Play Gen 1** — Press `M` on the ready screen to start. Use the arrow keys to move and turn, and `M` to fire.
+- **Gen 1 vs Original** — Gen 1 plays red and Original plays green. Watch how each controller chooses when to fire and when to save a shot.
+- **Gen 1 vs Laika** — Compare Gen 1 with the built-in game AI.
+- **Model matches** — Choose Hybrid, Hybrid Night2 or Rust Bot. Gen 1 takes over for the Hybrid controllers during special-weapon phases.
+- **Replay** — Browse completed matches by date. Each version keeps its own [replays and window settings](docs/PLAY.md).
+
+### Choosing a version
+
+| Feature | Native 25 Hz | 60 Hz |
+| --- | --- | --- |
+| Simulation step | 40 ms | About 16.67 ms |
+| Local controllers | ActionScript 2 embedded in the SWF | Separate Node.js workers |
+| Two-player input | Both sides decide before movement in the same tick | Both see the same snapshot. Inputs take effect on the next tick at the earliest |
+| Turn per step | 10° | 360° / 86, about 4.19° |
+| After editing Gen 1 | Rebuild the 25 Hz SWF | Regenerate `brain.mjs` |
+| Replays | `回放-Replays/25Hz` | `回放-Replays/60Hz` |
+
+The 60 Hz version rescales movement, durations and collision checks. Steering increments, input delay and corner collisions can still produce different outcomes.
+
+### Run a headless comparison
+
+From the repository root, run the following commands.
+
+```powershell
+python 60Hz/src/compile_worker.py
+node 60Hz/tests/laser92.mjs
+node 60Hz/tests/compare.mjs 60Hz 66 --aim
+```
+
+The last command runs 20 matches across 10 maps, swapping spawn positions on each map. It uses standard projectiles, approximate collisions and fixed input delay. It does not measure desktop performance, special weapons or draws caused by shots still in flight. See the [test guide](60Hz/tests/README.md) for the output format.
+
+### Source map
+
+| Directory | Contents |
+| --- | --- |
+| [25 Hz models](模型-Models/25Hz) · [60 Hz models](模型-Models/60Hz) | Both generations, prediction, movement and item selection |
+| [launcher/flash](launcher/flash) | Native menus, synchronized input, replays and build scripts |
+| [launcher](launcher) | Windows launcher, window settings, 25 Hz model service and replay export |
+| [60Hz/src](60Hz/src) | Timing conversion, communication bridge, workers and launcher |
+| [60Hz/shared](60Hz/shared) | Shared map, state and item logic |
+| [60Hz/tests](60Hz/tests) | Scenario tests and match simulations |
+
+### Credits and distribution
+
+See [third-party notes](THIRD_PARTY.md) for the game, Laika, Ruffle and external models. This repository excludes the game assets, player, external weights, third-party engines, personal replays and machine-specific settings.
