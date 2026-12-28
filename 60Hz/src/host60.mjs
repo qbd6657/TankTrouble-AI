@@ -1,3 +1,4 @@
+import {recorder} from './trace60.mjs';
 import {pathToFileURL} from "node:url";
 import {Worker} from "node:worker_threads";
 import {appendFile} from "node:fs";
@@ -57,8 +58,8 @@ function rustObservation(board, frame) {
             if(tanks[owner]) tanks[owner].my_death_ray=ray;
         }
         else projectiles.push(item);
-        if(owner===1 && kind==="frag") tanks[1].my_frag={...item,can_detonate:true};
-        if(owner===1 && kind==="remote") tanks[1].my_rc_missile=item;
+        if(weapon==="frag" && tanks[owner]) tanks[owner].my_frag={...item,can_detonate:true};
+        if(weapon==="remote" && tanks[owner]) tanks[owner].my_rc_missile=item;
     }
     return {type:"tick",tick,round:1,phase:"playing",me:tanks[1],tanks,bullets,projectiles,mines,
         lasers,death_rays,crates:crateRows.map(([x,y,weapon,landed])=>({x,y,weapon:gadgetNames[weapon]||weapon,landed:!!landed})),
@@ -91,6 +92,8 @@ function claim(kind){
 const server=createServer(socket=>{
     socket.setNoDelay(true);
     let worker,busy=false,latest,deadline;
+    const log=recorder(root,report);
+    socket.once("close",()=>log.close());
     // A wedged worker cannot report its own failure. Close only its channel.
     // The next connection resends the full maze and hull to a fresh worker.
     function timedOut(){
@@ -108,6 +111,7 @@ const server=createServer(socket=>{
                 if(socket.destroyed)return;
                 if(typeof answer==='string')socket.write(answer+"\0");
                 else report(answer.error);
+                log.answer(answer);
                 busy=false;
                 if(latest){const next=latest;latest=null;enqueue(next);}
             });
@@ -138,6 +142,7 @@ const server=createServer(socket=>{
         busy=true;
         deadline=setTimeout(timedOut,750);
         worker.postMessage(snapshot);
+        log.start(snapshot);
     }
     let pending="", mode, board, bot, childLines, request;
     const reply=(tick, flags)=>{if(!socket.destroyed)socket.write(tick+","+flags+"\0");};

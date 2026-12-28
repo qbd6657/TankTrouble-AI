@@ -8,11 +8,45 @@ function replayNamedPlayer(round, index)
    return player.name!=undefined && player.name!="" ? player.name : "LocalAI";
 }
 
+// Keep the saved matchup plain for rematch and export. Old indices predate team colors.
+function replayInk(color)
+{
+   if(color==0x00ff00) { return 0x168336; }
+   if(color==0xff0000) { return 0xb52621; }
+   return color==undefined ? 0x202020 : color;
+}
+function replayLegend(names,colors)
+{
+   return names.join(" vs ");
+}
+function replayTint(field,offset,colors,title)
+{
+   var parts=(title==undefined ? field.text.substr(offset) : title).split(" vs ");
+   for(var i=0;i<parts.length;i++)
+   {
+      var fmt=new TextFormat();
+      fmt.color=replayInk(colors[i]);
+      field.setTextFormat(offset,offset+parts[i].length,fmt);
+      offset+=parts[i].length+4;
+   }
+}
+function replayOldColors(names,rated)
+{
+   // Match join.as. League games use red and green even when Laika plays.
+   if(names.length==3) { return [0xff0000,0x00ff00,0x262626]; }
+   if(names.length!=2) { return []; }
+   if(rated) { return [0x962e29,0x12685d]; }
+   if(names[0]=="Laika") { return [0x262626,0x12685d]; }
+   if(names[0]=="Human 1") { return [0xff0000,names[1]=="Laika" ? 0x262626 : 0x12685d]; }
+   return [0x962e29,0x12685d];
+}
 function replaySummarize(round)
 {
    var players=[];
    for(var i=0;i<round.roundSize;i++) { players.push(replayNamedPlayer(round,i)); }
-   return {startedAt:round.startedAt,matchup:players.join(" vs "),
+   var colors=[];
+   for(var j=0;j<round.roundSize;j++) { colors.push(round.players[j].baseColor); }
+   return {colors:colors,leagueGame:round.leagueGame,startedAt:round.startedAt,matchup:players.join(" vs "),
       result:round.winner>=0 ? players[round.winner]+" won" : "Draw"};
 }
 
@@ -107,11 +141,53 @@ function replayPlayArchiveRound(number,rank)
    var round=replayLoadRound(number);
    if(round==undefined) { return; }
    _root.localReplayOffset=_root.replayArchive.pos;
+   _root.retrySelection=undefined;
+   _root.rematch=undefined;
+   _root.league=undefined;
    _root.localPlaybackSelection=round;
    _root.localPlaybackNumber=rank;
    replayDismiss();
    _root.localMatchMode="replay";
    if(_root.soundOn) { _root.soundClick.start(); }
+   _root.gotoAndPlay("controls1Player");
+}
+function replayRematch(number,rank)
+{
+   var round=replayLoadRound(number);
+   var mode=round.mode;
+   if(round.roundSize!=2 || round.frames[0][2].length!=2 || !(round.scale>0) ||
+      !round.maze.length || !round.maze[0].length ||
+      (mode!="self" && mode!="watch" && mode!="human"))
+   {
+      _root.replayArchive.panel.total.text="此回放缺少重打开局数据";
+      return;
+   }
+   var label=round.players[1].name;
+   var opponent="";
+   if(mode=="self")
+   {
+      if(label=="Hybrid") { opponent="hybrid"; }
+      else if(label=="Hybrid Night2") { opponent="night2"; }
+      else if(label=="Rust Bot") { opponent="rust"; }
+      else if(label=="Dot") { opponent="dot"; }
+      else if(label!="初代" && label!="Original")
+      {
+         _root.replayArchive.panel.total.text="无法识别原对手";
+         return;
+      }
+   }
+   if(!Number(_root.modelPort))
+   {
+      _root.replayArchive.panel.total.text="请从 60Hz 启动器进入游戏";
+      return;
+   }
+   _root.modelOpponent=opponent;
+   _root.modelOpponentLabel=label;
+   if(_root.replayArchive!=undefined) { _root.localReplayOffset=_root.replayArchive.pos; }
+   _root.rematch={number:number,rank:rank,round:round};
+   _root.localReplayRound=undefined;
+   _root.localMatchMode=mode;
+   replayDismiss();
    _root.gotoAndPlay("controls1Player");
 }
 function replayCell(row,name,value,x,width,size,color,bold)
@@ -162,11 +238,43 @@ function replayScrollDraw(a)
       row.restColor=idx%2==0 ? 0xf0f1f1 : 0xf8f8f8;
       replayArchiveFill(row,570,35,row.restColor,100);
       var date=replayArchiveDate(entry.time)+(entry.savedTime ? " *" : "");
+      var rated=summary.leagueGame>0;
       replayCell(row,"serial",String(row.rank),5,46,14,0x12685d,true);
-      replayCell(row,"date",date,52,168,14,0x222222,false);
-      replayCell(row,"match",row.ready ? summary.matchup : "Replay "+row.rank,221,199,14,0x222222,true);
-      replayCell(row,"result",row.ready ? summary.result : "Unavailable",422,130,14,0x222222,false);
-      replayCell(row,"arrow",row.ready ? ">" : "",552,18,14,0x12685d,true);
+      row.serial._y=rated ? 0 : 7;
+      replayCell(row,"rated",rated ? "评分对局" : "",3,46,10,0x12685d,true);
+      row.rated._y=16;
+      replayCell(row,"date",date,48,142,12,0x222222,false);
+      var names=row.ready ? summary.matchup.split(" vs ") : [];
+      var colors=summary.colors==undefined ? replayOldColors(names,rated) : summary.colors;
+      replayCell(row,"match",row.ready ? replayLegend(names,colors) : "Replay "+row.rank,190,174,13,0x222222,true);
+      row.match._y=7;
+      if(row.extra!=undefined) { row.extra._visible=false; }
+      if(row.ready && names.length>2 && row.match.textWidth>168)
+      {
+         replayCell(row,"match",names[0]+" vs "+names[1],190,174,10,0x222222,true);
+         row.match._y=0;
+         replayCell(row,"extra","vs "+names[2],190,174,10,0x222222,true);
+         row.extra._visible=true;
+         row.extra._y=16;
+         replayTint(row.extra,3,[colors[2]]);
+      }
+      if(row.ready) { replayTint(row.match,0,colors); }
+      replayCell(row,"result",row.ready ? summary.result : "Unavailable",364,121,13,0x222222,false);
+      if(row.retryFrame==undefined)
+      {
+         var border=row.createEmptyMovieClip("retryFrame",row.getNextHighestDepth());
+         border.lineStyle(1,0x12685d,100);
+         border.moveTo(491,4);
+         border.lineTo(567,4);
+         border.lineTo(567,31);
+         border.lineTo(491,31);
+         border.lineTo(491,4);
+      }
+      row.retryFrame._visible=row.ready;
+      replayCell(row,"arrow",row.ready ? "本局重打" : "",491,76,13,0x12685d,true);
+      var center=new TextFormat();
+      center.align="center";
+      row.arrow.setTextFormat(center);
    }
 }
 function replayScrollTo(a,value)
@@ -215,8 +323,8 @@ function replayShowArchive(offset)
    }
    replayArchiveText(panel,"idLabel","No.",21,63,46,13,0x555555,true);
    replayArchiveText(panel,"dateLabel","Time",68,63,165,13,0x555555,true);
-   replayArchiveText(panel,"matchLabel","Match",237,63,195,13,0x555555,true);
-   replayArchiveText(panel,"resultLabel","Result",438,63,140,13,0x555555,true);
+   replayArchiveText(panel,"matchLabel","Match",206,63,170,13,0x555555,true);
+   replayArchiveText(panel,"resultLabel","Result",380,63,116,13,0x555555,true);
    archive.rows=rows;
    archive.limit=Math.max(0,(rows.length-8)*38);
    archive.first=-1;
@@ -242,6 +350,7 @@ function replayShowArchive(offset)
          a.drag="list";
          a.moved=false;
          a.pressed=this.number;
+         a.retry=this._xmouse>=490;
          _root.replayArchiveFill(this,570,35,0xc2e5d9,100);
       };
       row.onReleaseOutside=function()
@@ -256,7 +365,8 @@ function replayShowArchive(offset)
          this.onRollOut();
          if(this.ready && !a.moved && a.pressed==this.number && Math.abs(_root._ymouse-a.downY)<=3)
          {
-            _root.replayPlayArchiveRound(this.number,this.rank);
+            if(a.retry && this._xmouse>=490) { _root.replayRematch(this.number,this.rank); }
+            else if(!a.retry && this._xmouse<490) { _root.replayPlayArchiveRound(this.number,this.rank); }
          }
       };
    }
@@ -324,8 +434,37 @@ if(_root.replaySavedTimes==undefined)
       }
    }
 }
-if(_root.reopenReplayArchive)
+_root.rematch=undefined;
+if(_root.retrySelection!=undefined)
+{
+   var selection=_root.retrySelection;
+   _root.retrySelection=undefined;
+   replayRematch(selection.number,selection.rank);
+}
+else if(_root.reopenReplayArchive)
 {
    _root.reopenReplayArchive=false;
    replayShowArchive(_root.localReplayOffset);
+}
+
+// Optional local archive entry point. Only consume the number on startup.
+if(Number(_root.reviewRound)>0 && !_root.reviewOpened)
+{
+   _root.reviewOpened=true;
+   var requested=Math.floor(Number(_root.reviewRound));
+   var savedRound=replayLoadRound(requested);
+   if(savedRound!=undefined)
+   {
+      _root.localReplayOffset=0;
+      _root.localPlaybackSelection=savedRound;
+      _root.localPlaybackNumber=requested;
+      _root.localMatchMode="replay";
+      _root.gotoAndPlay("controls1Player");
+   }
+}
+
+if(_root.league!=undefined)
+{
+   if(_root.league.advance) { _root.nextLeague(); }
+   else { _root.league=undefined; _root.showRatings(); }
 }

@@ -22,7 +22,7 @@ function botFindUnwantedCrates()
       var crate=scenery[name];
       if(name.indexOf("crate")!=0 || !crate.landed) { continue; }
       if(crate.weapon=="laser") { botHasLaserCrate=true; }
-      if(crate.weapon=="mine") { botUnwantedCrates.push(crate); }
+      if(crate.weapon=="mine" || crate.weapon=="gatling") { botUnwantedCrates.push(crate); }
       if(crate.weapon=="homing" || crate.weapon=="remote") { botGuidedCrates.push(crate); }
    }
 }
@@ -35,7 +35,7 @@ function botCrateAvoidCost(x,y)
    for(var i=0;i<botUnwantedCrates.length;i++)
    {
       var crate=botUnwantedCrates[i];
-      if(crate.weapon!="mine" || crate==botPickupCrate) { continue; }
+      if(crate==botPickupCrate) { continue; }
       var dx=(crate._x-x)/s;
       var dy=(crate._y-y)/s;
       var distance=dx*dx+dy*dy;
@@ -63,6 +63,16 @@ function botCrateWorthTaking(crate,enemy,standing)
    var dy=myTank._y-y;
    var near=dx*dx+dy*dy<1.9*s*s;
    var pressure=_root.tacticsAim(enemy,x,y).pressure;
+   if(weapon=="gatling")
+   {
+      var cell=_root.tacticsCell(myMaze,x,y);
+      var exits=_root.tacticsExits(myMaze,cell.x,cell.y);
+      var dist=Math.sqrt((x-enemy._x)*(x-enemy._x)+(y-enemy._y)*(y-enemy._y))/s;
+      if(exits.length<2 || standing<2.3 || pressure>0.22 || dist<2.4 || dist>5 ||
+         !_root.tacticsLine(x,y,enemy._x,enemy._y)) { return false; }
+      var angle=(myTank._rotation-90)*Math.PI/180;
+      if(botLaneHit(botRays,{x:x,y:y,cos:Math.cos(angle),sin:Math.sin(angle)},1,_root.GATLINGSPINSPEED+16,1.75)) { return false; }
+   }
    if(weapon=="mine")
    {
       var reserve=_root.settingsMaxBullets-myTank.bulletsFired;

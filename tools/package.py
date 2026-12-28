@@ -6,9 +6,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC = {
+    "模型-Models/60Hz/dot": {".mjs", ".md", ".py"},
     "docs": {".md"}, "tools": {".py"}, "launcher": {".cs", ".mjs"},
     "launcher/flash": {".as", ".py"}, "60Hz/src": {".as", ".mjs", ".py", ".cs"},
-    "60Hz/shared": {".as"}, "60Hz/tests": {".mjs", ".py", ".json", ".md"},
+    "60Hz/shared": {".as"}, "60Hz/tests": {".mjs", ".py", ".json", ".md", ".gz"},
 }
 for generation in ("初代-Original", "一代-Gen1"):
     PUBLIC["60Hz/" + generation] = {".mjs"}
@@ -48,6 +49,8 @@ def collect(local):
         for p in (ROOT / "模型-Models/共享-Shared/Hybrid/encoder-src").rglob("*"):
             if p.is_file() and (p.suffix == ".rs" or p.name in ("Cargo.toml", "Cargo.lock")):
                 files.add(p.relative_to(ROOT).as_posix())
+    if local:
+        files = {key for key in files if not key.startswith('60Hz/tests/')}
     for key in files:
         source = ROOT / key
         if not source.is_file() or ROOT not in source.resolve().parents:

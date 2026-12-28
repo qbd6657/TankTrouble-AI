@@ -96,6 +96,7 @@ function botSearchStep(pose, move, turn, arcs, s)
    var speed=move==1 ? myTank.forwardSpeed : (move==-1 ? -myTank.backUpSpeed : 0);
    var x=pose.x+driveX*speed;
    var y=pose.y+driveY*speed;
+   if(botZones.length && botMineEntry(pose,x,y)) { return {blocked:true}; }
    var wallMargin=Math.floor(s/16)+1;
    var blocked=false;
    var reach=botHullRadius+wallMargin;

@@ -1,52 +1,47 @@
-// Called by the native fire hook AFTER attemptToMove, before ammo and replay events.
-// Bound the main-thread work to one near-wall trace, never an angle search.
-function hzClearLaunch(x,y,heading,enemy)
+// Publish the settled world before the next movement step. Ruffle delivers
+// XMLSocket callbacks between updates. Never spin, block or advance physics here.
+function hzPublish()
 {
-   var s=_root.SCALE;
-   var angle=(heading-90)*3.141593/180;
-   var dx=Math.cos(angle);
-   var dy=Math.sin(angle);
-   var steps=_root.BULLETHITCHECKINTERVALS;
-   var speed=_root.BULLETSPEED*s/(50*steps);
-   var p={x:x+dx*s*4.5/16,y:y+dy*s*4.5/16,vx:dx*speed,vy:dy*speed};
-   var reflected=false;
-   for(var i=1;i<=32;i++)
+   var scene=_root.game;
+   if(_root.frozen || _root.rematch.done || scene.tank0==undefined || scene.tank1==undefined) { return; }
+   var prior=scene.hzSharedFrame;
+   if(prior!=undefined && prior.time==_root.tacticsFrame && prior.maze==_root.maze) { return; }
+   var tick=prior!=undefined && prior.maze==_root.maze ? prior.id+1 : 1;
+   var frame={time:_root.tacticsFrame,id:tick,maze:_root.maze,world:hzWorld(scene)};
+   scene.hzSharedFrame=frame;
+   // Build and send before any current-step controls are visible to either side.
+   for(var k=0;k<2;k++)
    {
-      _root.tacticsAdvanceProjectile(p,steps);
-      if(p.vx*dx+p.vy*dy<0) { reflected=true; }
-      var rx=p.x-x;
-      var ry=p.y-y;
-      if(reflected && rx*rx+ry*ry<0.115*s*s) { return false; }
-      var ex=p.x-enemy.x;
-      var ey=p.y-enemy.y;
-      if(!reflected && ex*ex+ey*ey<0.0256*s*s) { return true; }
-      if(!reflected && i>=17) { break; }
+      var tank=scene["tank"+((tick+k)%2)];
+      var ai=tank.AI;
+      if(!tank.alive || ai.myMaze==undefined) { continue; }
+      if(ai.hzNativeStep!=undefined) { ai.hzNativeStep(tick); }
+      else if(ai.hzOffer!=undefined) { ai.hzOffer(frame); }
    }
-   return true;
 }
-function hzExactAim(actual,planned)
+if(_root.localMatchMode=="self" || _root.localMatchMode=="watch" || _root.localMatchMode=="human")
 {
-   return Math.abs((actual-planned+540)%360-180)<0.0001;
-}
-if(_root.localMatchMode!="replay")
-{
+   // Native movement, trigger latch, ammo and collision rules are authoritative.
+   // Record Gen1's receipt only when native fire actually ran.
    var hzFireAccepted=fireWeapon;
    fireWeapon=function(owner,weapon)
    {
       var ai=owner.AI;
-      if(ai.hzGeneration==1 && ai.hzAimTick==ai.botTick && ai.hzAimTick>0)
-      {
-         var target=ai.hzFrame.centers[1-owner.playerNumber];
-         if(!hzExactAim(owner._rotation,ai.hzAim) ||
-            (weapon=="bullet" && !hzClearLaunch(owner._x,owner._y,owner._rotation,target)))
-         {
-            ai.hzVeto=ai.hzFired;
-            owner.fire=false;
-            owner.triggerReleased=true;
-            if(_root.modelOpponent) { owner.modelAppliedControls=owner.modelAppliedControls&15; }
-            return;
-         }
-      }
       hzFireAccepted(owner,weapon);
+      if(weapon=="bullet" && ai.hzGeneration==1 && ai.hzFired==ai.botTick && ai.botTick>0)
+      {
+         ai.hzAccepted=ai.botTick;
+      }
+   };
+   // Let the player service socket callbacks between physics updates.
+   // This timer never advances the simulation or waits for a worker.
+   if(_root.hzPump!=undefined) { clearInterval(_root.hzPump); }
+   _root.hzPump=setInterval(function() {},8);
+   var hzFinishStep=_root.onEnterFrame;
+   _root.onEnterFrame=function()
+   {
+      hzFinishStep();
+      if(_root.onEnterFrame!=undefined && !_root.rematch.done) { hzPublish(); }
    };
 }
+

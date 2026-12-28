@@ -212,13 +212,7 @@ function applyExternalModel()
    }
    if(!modelConnected) { modelStatus("正在连接本地模型"); return true; }
    modelOffer25(botTick);
-   // The two trained policies only take over normal-cannon play.
-   if(_root.modelOpponent!="rust" &&
-      (myTank.currentWeapon!="bullet" || _root.game.tank0.currentWeapon!="bullet" || !_root.game.tank0.alive))
-   {
-      modelStatus(_root.game.tank0.alive ? "特殊武器阶段：一代规则" : "");
-      return false;
-   }
+   // Preserve external control through the final live projectiles.
    if(!modelFresh25(modelReply))
    {
       modelStatus("等待本地模型应答");

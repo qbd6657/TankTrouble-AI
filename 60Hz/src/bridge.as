@@ -66,8 +66,18 @@ function hzSnapshot(remote)
       hzWeapon=myTank.currentWeapon;
    }
    var world=remote==3 ? hzWorld(scene) : hzFrame.world;
+   var stamp="";
+   if(remote==0 && hzGeneration==1)
+   {
+      stamp="b"+hzAccepted;
+   }
    return [["AI",botTick,hzGeneration,myTank.playerNumber,_root.SCALE,_root.settingsMaxBullets,_root.localMatchMode,
-      _root.localReplayCount,remote,hzDesired,myTank.modelAppliedControls,modelCurrent.tick,hzVeto,hzQueued].join(","),map,hull,world].join("|");
+      _root.localReplayCount,remote,hzDesired,myTank.modelAppliedControls,stamp,-1,0,(_root.league.recordGen1 ? "league" : (_root.rematch!=undefined ? "practice" : "")),(_root.league.recordGen1 ? _root.league.n+1 : 0),"live"].join(","),map,hull,world].join("|");
+}
+function hzExternal()
+{
+   var kind=modelKind();
+   return kind=="hybrid" || kind=="night2" || kind=="rust";
 }
 function hzConnect()
 {
@@ -81,139 +91,90 @@ function hzConnect()
    {
       if(owner.hzLink!=this) { return; }
       owner.hzConnected=ok;
-      owner.hzMaze=undefined;
-      owner.hzReply=undefined;
+      owner.hzMaze=owner.modelMap=owner.hzReply=undefined;
+      if(ok && owner.hzFrame!=undefined && !owner.hzFrame.closed) { owner.hzSend(); }
    };
    channel.onClose=function()
    {
-      if(owner.hzLink==this) { if(owner.hzConnected) { owner.hzRetry=owner.botTick+1; } owner.hzConnected=false; owner.hzReply=undefined; }
+      if(owner.hzLink!=this) { return; }
+      if(owner.hzConnected) { owner.hzRetry=owner.botTick+1; }
+      owner.hzConnected=false;
+      owner.hzReply=undefined;
    };
    channel.onData=function(text)
    {
-      if(owner.hzLink!=this) { return; }
+      if(owner.hzLink!=this || owner.hzFrame.closed) { return; }
       var a=text.split(",");
       var tick=Number(a[0]);
-      if(a.length>=5 && tick<=owner.botTick && (owner.hzReply==undefined || tick>owner.hzReply.id))
+      var mask=Number(a[1]);
+      if(tick!=owner.botTick || (owner.hzReply!=undefined && owner.hzReply.id==tick) || !isFinite(mask) || mask!=Math.floor(mask)) { return; }
+      if(owner.hzPolicy)
       {
-         owner.hzReply={id:tick,buttons:Number(a[1]),weapon:a[2],remote:Number(a[3]),angle:Number(a[4]),reason:a[5]};
+         if(a.length!=2 || mask<0 || mask>31) { return; }
+         owner.hzReply={id:tick,buttons:mask,weapon:owner.hzWeapon,remote:owner.hzMode,reason:owner.modelKind()};
+      }
+      else
+      {
+         if(a.length<5 || a[2]!=owner.hzWeapon || Number(a[3])!=owner.hzMode) { return; }
+         if(owner.hzMode==1 ? Math.abs(mask)>1 : (mask<0 || mask>31)) { return; }
+         owner.hzReply={id:tick,buttons:mask,weapon:a[2],remote:Number(a[3]),reason:a[5]};
       }
    };
    channel.connect("127.0.0.1",Number(_root.modelPort));
 }
-// First controller in the simulation step opens the frame for both players.
-// Latch replies before sending either request. Nothing waits for a worker.
+function hzOffer(frame)
+{
+   botTick=frame.id;
+   hzFrame=frame;
+   hzCurrent=undefined;
+   hzPolicy=hzExternal();
+   hzMode=myTank.remoteControlling ? 1 : 0;
+   hzReply=undefined;
+   if(!hzConnected) { hzConnect(); }
+   else { hzSend(); }
+}
+function hzSend()
+{
+   if(hzSent==botTick || hzFrame.closed || !hzConnected) { return; }
+   hzSent=botTick;
+   if(hzPolicy)
+   {
+      hzWeapon=myTank.currentWeapon;
+      hzLink.send(modelInput(botTick));
+   }
+   else { hzLink.send(hzSnapshot(hzMode)); }
+}
+// The first live actor closes the input window for both sides. A missed
+// deadline only releases that actor's keys. Old commands never roll forward.
 function hzBegin()
 {
    var scene=_root.game;
-   var now=_root.tacticsFrame;
    var frame=scene.hzSharedFrame;
-   if(frame!=undefined && frame.time==now && frame.maze==_root.maze) { return; }
-   var same=frame!=undefined && frame.maze==_root.maze;
-   var tick=same ? frame.id+Math.max(1,now-frame.time) : 1;
-   frame={time:now,id:tick,maze:_root.maze};
-   scene.hzSharedFrame=frame;
-   var dual=_root.localMatchMode=="self";
-   var first=dual ? 0 : 1;
-   for(var i=first;i<2;i++)
+   if(frame==undefined || frame.maze!=_root.maze || frame.time!=_root.tacticsFrame) { return false; }
+   if(!frame.closed)
    {
-      var ai=scene["tank"+i].AI;
-      if(ai.hzSend==undefined) { continue; }
-      ai.botTick=tick;
-      ai.hzFrame=frame;
-      ai.hzCurrent=ai.hzReply;
-      ai.hzQueued=0;
-      if(ai.hzCurrent!=undefined && ai.hzCurrent.remote==0 && ai.hzCurrent.weapon==ai.myTank.currentWeapon &&
-         tick>ai.hzCurrent.id && tick-ai.hzCurrent.id<=3)
+      frame.closed=true;
+      for(var i=0;i<2;i++)
       {
-         ai.hzQueued=ai.hzCurrent.buttons&15;
-      }
-      ai.modelCurrent=ai.modelReply;
-   }
-   frame.world=hzWorld(scene);
-   frame.centers=[{x:scene.tank0._x,y:scene.tank0._y},{x:scene.tank1._x,y:scene.tank1._y}];
-   if(_root.localMatchMode=="watch")
-   {
-      // Whichever actor is processed first opens the same pre-movement frame.
-      var nativeTank=scene.tank0;
-      var rival=scene.tank1.AI;
-      if(scene.tank1.alive && rival.myMaze!=undefined)
-      {
-         rival.hzSend(scene.tank1.remoteControlling ? 1 : 0);
-      }
-      if(nativeTank.alive && nativeTank.AI.hzNativeStep!=undefined && nativeTank.AI.myMaze!=undefined)
-      {
-         nativeTank.AI.hzNativeStep(tick);
+         var ai=scene["tank"+i].AI;
+         if(ai.hzFrame!=frame) { continue; }
+         ai.hzCurrent=ai.hzReply;
+         if(ai.hzCurrent!=undefined && ai.hzCurrent.id==frame.id) { ai.hzLastOK=frame.id; }
       }
    }
-   var other=scene.tank1.AI;
-   if(dual && _root.modelOpponent && other.modelConnected)
-   {
-      other.modelHistory[tick%4]={tick:tick,weapon:scene.tank1.currentWeapon,remote:scene.tank1.remoteControlling==true,
-         normal:scene.tank0.currentWeapon=="bullet" && scene.tank1.currentWeapon=="bullet" && scene.tank0.alive};
-      frame.external=other.modelInput(tick);
-   }
-   if(dual && _root.modelOpponent && scene.tank0.alive && scene.tank0.AI.myMaze!=undefined)
-   {
-      scene.tank0.AI.hzSend(scene.tank0.remoteControlling ? 1 : 0);
-   }
-   if(dual && !_root.modelOpponent)
-   {
-      // Alternate send order to avoid a systematic scheduling advantage.
-      for(var k=0;k<2;k++)
-      {
-         var tank=scene["tank"+((tick+k)%2)];
-         if(tank.alive && tank.AI.hzFrame==frame && tank.AI.myMaze!=undefined)
-         {
-            tank.AI.hzSend(tank.remoteControlling ? 1 : 0);
-         }
-      }
-   }
-}
-function hzSend(remote)
-{
-   if(hzSent==botTick) { return; }
-   hzSent=botTick;
-   if(!hzConnected) { hzConnect(); return; }
-   hzLink.send(hzSnapshot(remote));
+   return true;
 }
 function hzPoll(remote)
 {
-   hzSend(remote);
    var reply=hzCurrent;
-   if(reply==undefined || reply.remote!=remote || reply.weapon!=myTank.currentWeapon) { return 0; }
-   var age=botTick-reply.id;
-   if(age>3 || age<1) { return 0; }
-   if(remote==1) { return Math.min(1,Math.max(-1,reply.buttons)); }
-   var mask=reply.buttons;
-   if(mask<0 || mask>31) { return 0; }
-   if((mask&16)!=0 && hzGeneration==1 && remote==0)
-   {
-      if(age>2 || hzFired==reply.id) { return mask&15; }
-      hzFired=reply.id;
-      // A second frag trigger detonates an existing object. It has no new launch heading.
-      if(reply.weapon=="frag" && myTank.fragFired) { return mask; }
-      // The worker evaluates firing after one movement step. Do not repeat a completed turn.
-      var turn=((mask&8)!=0 ? 1 : 0)-((mask&4)!=0 ? 1 : 0);
-      hzAim=reply.angle+turn*myTank.turnSpeed;
-      var delta=(hzAim-myTank._rotation+540)%360-180;
-      // Rebase the requested heading on the current pose. Only use legal key inputs.
-      if(Math.abs(delta)<0.0001) { mask=mask&19; }
-      else if(Math.abs(Math.abs(delta)-myTank.turnSpeed)<0.0001)
-      {
-         mask=(mask&19) | (delta>0 ? 8 : 4);
-      }
-      hzAimTick=botTick;
-      return mask;
-   }
-   if(age>2 || hzFired==reply.id || Math.abs((myTank._rotation-reply.angle+540)%360-180)>6)
-   {
-      mask=mask & 15;
-   }
-   if((mask&16)!=0) { hzFired=reply.id; }
-   return mask;
+   if(reply==undefined || reply.id!=botTick || reply.remote!=remote || reply.weapon!=myTank.currentWeapon) { return 0; }
+   if(remote==1 && hzPolicy) { return ((reply.buttons&8)!=0 ? 1 : 0)-((reply.buttons&4)!=0 ? 1 : 0); }
+   if(remote==0 && (reply.buttons&16)!=0) { hzFired=botTick; }
+   return reply.buttons;
 }
+
 // Native Laika uses frame counts for its look-ahead and goal duration.
-if(_root.localMatchMode=="watch" && this._name=="laikaController0")
+if((_root.localMatchMode=="watch" || _root.league!=undefined) && this._name=="laikaController0")
 {
    MAXTIMETODODGEBULLET=180;
    MAXTIMETODODGEGATLINGBULLET=180;
@@ -228,23 +189,35 @@ if(_root.localMatchMode=="watch" && this._name=="laikaController0")
       if(steps>1 && limit==12) { limit=29; }
       return hzNativePath(x,y,vx,vy,steps,limit,life);
    };
-   myGoal.period=Math.round(myGoal.period*2.4);
+   // The native AI counts periods, priority decay, aggression recovery
+   // and timed actions in 25 Hz decisions. Never run catch-up decisions.
+   var nativeClock=-1;
    var hzNativeInput=setInputToDoActions;
-   var hzNativeNext;
+   var hzNativeWeapon;
    var hzNativeApply=0;
    var hzNativeTick;
    hzNativeStep=function(tick)
    {
       hzNativeTick=tick;
-      hzNativeApply=0;
-      if(hzNativeNext.tick==tick-1 && hzNativeNext.weapon==myTank.currentWeapon) { hzNativeApply=hzNativeNext.mask; }
+      if(hzNativeWeapon!=myTank.currentWeapon) { hzNativeApply=0; }
       var held=modelControlMask(myTank);
-      var prior=myGoal;
-      var result=hzNativeGoal();
-      if(myGoal!=prior && myGoal.period>0) { myGoal.period=Math.round(myGoal.period*2.4); }
-      if(result) { decideActionsToAchieveGoal(); }
-      hzNativeInput();
-      hzNativeNext={tick:tick,mask:modelControlMask(myTank),weapon:myTank.currentWeapon};
+      var clock=Math.floor((tick-1)*25/60);
+      var advance=clock!=nativeClock;
+      nativeClock=clock;
+      if(advance && hzNativeGoal()) { decideActionsToAchieveGoal(); }
+      // Position and heading are sampled every physical step. Hold timed
+      // keys between native ticks without consuming extra delay/dist units.
+      var command=myActionsForGoal[myActionsForGoal.length-1];
+      if(advance || command.action=="turnTo" || command.action=="driveToPos" || command.action=="driveToField")
+      {
+         hzNativeInput();
+      }
+      else
+      {
+         hzNativeKeys(hzNativeApply);
+      }
+      hzNativeApply=modelControlMask(myTank);
+      hzNativeWeapon=myTank.currentWeapon;
       hzNativeKeys(held);
    };
    hzNativeKeys=function(mask)
@@ -259,73 +232,55 @@ if(_root.localMatchMode=="watch" && this._name=="laikaController0")
    setInputToDoActions=function()
    {
       hzBegin();
-      hzNativeKeys(hzNativeTick==_root.game.hzSharedFrame.id ? hzNativeApply : 0);
+      myTank.modelPoseX=myTank._x;
+      myTank.modelPoseY=myTank._y;
+      hzNativeKeys(hzNativeTick==_root.game.hzSharedFrame.id && hzNativeWeapon==myTank.currentWeapon ? hzNativeApply : 0);
+      myTank.modelAppliedControls=modelControlMask(myTank);
    };
 }
 var hzDesired=0;
-function modelWallControls(buttons)
-{
-   hzDesired=buttons;
-   return hzPoll(2);
-}
 function hzRemote(missile)
 {
-   hzBegin();
-   return hzPoll(1);
+   return hzBegin() ? hzPoll(1) : 0;
 }
 if(((_root.localMatchMode=="human" || _root.localMatchMode=="watch") && this._name=="laikaController1") ||
    (_root.localMatchMode=="self" && (this._name=="localAIController0" || this._name=="localAIController1")))
 {
-   var hzQueued=0;
+   if(_root.modelOpponent=="dot" && this._name=="localAIController1") { hzGeneration=2; }
    var hzFrame;
    var hzCurrent;
    var hzSent=-1;
-   var modelCurrent;
    var hzLink;
    var hzReply;
+   var hzPolicy;
+   var hzMode;
    var hzConnected=false;
    var hzRetry=0;
    var hzMaze;
    var hzWeapon;
    var hzFired=-1;
-   var hzVeto=-1;
-   var hzAim;
-   var hzAimTick=-1;
+   var hzAccepted=-1;
+   var hzLastOK=-1;
    var botTick=0;
-   var modelConnectTick=0;
-   var modelConnected=false;
-   var modelSocket;
-   var modelReply;
-   var modelHistory=[];
-   var modelWallWeapon;
    var modelMap;
-   var modelFireTick;
-   var modelRecoveryUntil=0;
-   var botTracks=[];
    onUnload=function()
    {
       if(hzLink!=undefined) { hzLink.close(); }
-      if(modelSocket!=undefined) { modelSocket.close(); }
    };
    botRemoteSteer=hzRemote;
    makeDecisionsAndUpdateGoal=function() { return false; };
    setInputToDoActions=function()
    {
-      myTank.forward=myTank.backup=myTank.turnLeft=myTank.turnRight=myTank.fire=false;
-      if(!myTank.alive || myMaze==undefined) { return; }
-      hzBegin();
-      if(_root.modelOpponent)
-      {
-         myTank.modelPoseX=myTank._x;
-         myTank.modelPoseY=myTank._y;
-         if(applyExternalModel()) { myTank.modelAppliedControls=modelControlMask(myTank); return; }
-      }
-      var mask=hzPoll(0);
+      var mask=myTank.alive && myMaze!=undefined && hzBegin() ? hzPoll(0) : 0;
+      myTank.modelPoseX=myTank._x;
+      myTank.modelPoseY=myTank._y;
       myTank.forward=(mask&1)!=0;
       myTank.backup=(mask&2)!=0;
       myTank.turnLeft=(mask&4)!=0;
       myTank.turnRight=(mask&8)!=0;
-      myTank.fire=(mask&16)!=0 && (myTank.triggerReleased || myTank.currentWeapon=="gatling");
-      if(_root.modelOpponent) { myTank.modelAppliedControls=modelControlMask(myTank); }
+      myTank.fire=(mask&16)!=0;
+      myTank.modelAppliedControls=mask;
    };
+   hzConnect();
 }
+

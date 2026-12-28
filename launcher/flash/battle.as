@@ -58,3 +58,10 @@ if(_root.localMatchMode == "human" || _root.localMatchMode == "watch" || _root.l
    };
    showLocalScoreNames();
 }
+
+// Live model games only. The native timer calls this same function after
+// each arena reset. Historical playback still renders its recorded items.
+if(_root.localMatchMode=="self" && (_root.modelOpponent=="hybrid" || _root.modelOpponent=="night2"))
+{
+   spawnCrate=function(pos,scale) {};
+}

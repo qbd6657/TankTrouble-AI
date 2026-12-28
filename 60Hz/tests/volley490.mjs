@@ -1,0 +1,10 @@
+import {step} from '../src/worker.mjs';
+import {gunzipSync} from 'node:zlib';
+import {readFileSync} from 'node:fs';
+import assert from 'node:assert/strict';
+const rows=JSON.parse(gunzipSync(readFileSync(new URL('volley490.json.gz',import.meta.url))));
+let output;
+for(const row of rows) output=step(row);
+console.log(output);
+assert.equal(+output.split(',')[0],959);
+assert.equal(+output.split(',')[1]&16,0,'bank returns into a second crossing projectile');

@@ -72,6 +72,10 @@ function modelReadItems(layer, ox, oy, crates, items)
    }
 }
 
+function modelKind()
+{
+   return myTank.playerNumber==1 ? _root.modelOpponent : _root.league.leftKind;
+}
 function modelInput(tick)
 {
    var game=_root.game;
@@ -86,43 +90,32 @@ function modelInput(tick)
    }
    var crates=[];
    var items=[];
-   if(_root.modelOpponent=="rust")
+   if(modelKind()=="rust")
    {
       modelReadItems(game,0,0,crates,items);
       modelReadItems(game.mazebg,game.mazebg._x,game.mazebg._y,crates,items);
    }
    var maze=modelMap==myMaze ? null : myMaze;
    modelMap=myMaze;
-   var wall=null;
-   if(_root.modelOpponent!="rust")
+   var rows=[modelTank(game.tank0,game.tank0.modelAppliedControls),modelTank(game.tank1,game.tank1.modelAppliedControls)];
+   // The trained policies encode self in slot one. The wall worker
+   // receives the original snapshot with its actual player index.
+   if(myTank.playerNumber==0)
    {
-      // Independent cache for the policy socket and the special-item fallback.
-      var savedMap=hzMaze;
-      var savedWeapon=hzWeapon;
-      var savedReply=hzReply;
-      hzMaze=maze==null ? modelMap : undefined;
-      hzWeapon=maze==null ? modelWallWeapon : undefined;
-      wall=hzSnapshot(2);
-      modelWallWeapon=hzWeapon;
-      hzMaze=savedMap;
-      hzWeapon=savedWeapon;
-      hzReply=savedReply;
+      rows.reverse();
+      for(var bi=0;bi<bullets.length;bi++) { bullets[bi][1]=1-bullets[bi][1]; }
+      // Rust sees itself as tank 1 too. Preserve unowned and untargeted items.
+      for(var j=0;j<items.length;j++)
+      {
+         var item=items[j];
+         if(item[1]==0 || item[1]==1) { item[1]=1-item[1]; }
+         if(item[14]==0 || item[14]==1) { item[14]=1-item[14]; }
+      }
    }
-   return modelEncode([tick,_root.modelOpponent,_root.SCALE,_root.settingsMaxBullets,maze,
-      [modelTank(game.tank0,game.tank0.modelAppliedControls),modelTank(game.tank1,game.tank1.modelAppliedControls)],bullets,crates,items,wall]);
+   return modelEncode([tick,modelKind(),_root.SCALE,_root.settingsMaxBullets,maze,
+      rows,bullets,crates,items,null]);
 }
 
-function modelStatus(message)
-{
-   if(_root.modelStatus._parent==undefined)
-   {
-      _root.createTextField("modelStatus",_root.getNextHighestDepth(),8,3,228,20);
-      _root.modelStatus.selectable=false;
-      _root.modelStatus.setNewTextFormat(new TextFormat("Microsoft YaHei",11,0x202020,true));
-   }
-   if(_root.modelStatus.text!=message) { _root.modelStatus.text=message; }
-   _root.modelStatus._visible=message!="";
-}
 function modelDriveClearance(tracks, pose, move, turn)
 {
    var clearance=9;
@@ -179,76 +172,3 @@ function modelWallControls(buttons)
    return best;
 }
 
-function applyExternalModel()
-{
-   if(_root.modelOpponent=="" || _root.modelOpponent==undefined || myTank.playerNumber!=1 || _root.localMatchMode!="self") { return false; }
-   var port=Number(_root.modelPort);
-   if(!port || port<1024) { modelStatus("模型服务未启动"); return true; }
-   if(modelSocket==undefined || !modelConnected && botTick-modelConnectTick>75)
-   {
-      if(modelSocket!=undefined) { modelSocket.close(); }
-      modelConnected=false;
-      modelMap=undefined;
-      modelConnectTick=botTick;
-      modelSocket=new XMLSocket();
-      var controller=this;
-      modelSocket.onConnect=function(ok) { if(controller.modelSocket==this) { controller.modelConnected=ok; } };
-      modelSocket.onClose=function() { if(controller.modelSocket==this) { controller.modelConnected=false; controller.modelReply=undefined; controller.modelConnectTick=controller.botTick-75; } };
-      modelSocket.onData=function(payload)
-      {
-         if(controller.modelSocket!=this) { return; }
-         var values=payload.split(",");
-         var tick=Number(values[0]);
-         var buttons=Number(values[1]);
-         if(values.length==2 && tick<=controller.botTick && (controller.modelReply==undefined || tick>controller.modelReply.tick) && buttons>=0 && buttons<32)
-         {
-            controller.modelReply={tick:tick,buttons:buttons};
-         }
-      };
-      modelSocket.connect("127.0.0.1",port);
-   }
-   if(!modelConnected) { modelStatus("正在连接本地模型"); return true; }
-   if(hzFrame.external==undefined) { return true; }
-   modelSocket.send(hzFrame.external);
-   // The two trained policies only take over normal-cannon play.
-   if(_root.modelOpponent!="rust" &&
-      (myTank.currentWeapon!="bullet" || _root.game.tank0.currentWeapon!="bullet" || !_root.game.tank0.alive))
-   {
-      modelStatus(_root.game.tank0.alive ? "特殊武器阶段：一代规则" : "");
-      return false;
-   }
-   if(modelCurrent==undefined || botTick-modelCurrent.tick>3 || botTick<=modelCurrent.tick)
-   {
-      modelStatus("等待本地模型应答");
-      return true;
-   }
-   var origin=modelHistory[modelCurrent.tick%4];
-   if(origin.tick!=modelCurrent.tick || origin.weapon!=myTank.currentWeapon ||
-      origin.remote!=(myTank.remoteControlling==true) || (_root.modelOpponent!="rust" && !origin.normal))
-   {
-      return true;
-   }
-   modelStatus("");
-   var buttons=modelCurrent.buttons;
-   myTank.forward=(buttons&1)!=0;
-   myTank.backup=(buttons&2)!=0;
-   myTank.turnLeft=(buttons&4)!=0;
-   myTank.turnRight=(buttons&8)!=0;
-   var freshShot=modelFireTick!=modelCurrent.tick;
-   myTank.fire=botTick-modelCurrent.tick<=2 && (buttons&16)!=0 && (freshShot && myTank.triggerReleased ||
-       myTank.currentWeapon=="gatling" && !myTank.gatlingReady);
-   if(myTank.fire) { modelFireTick=modelCurrent.tick; }
-   return true;
-}
-
-function modelRemoteTurn()
-{
-   // The tank stops ticking its AI while the native remote missile owns the controls.
-   hzBegin();
-   applyExternalModel();
-   var reply=modelCurrent;
-   if(reply==undefined || botTick-reply.tick>3 || botTick<=reply.tick) { return 0; }
-   var origin=modelHistory[reply.tick%4];
-   if(origin.tick!=reply.tick || !origin.remote) { return 0; }
-   return ((reply.buttons&8)!=0 ? 1 : 0)-((reply.buttons&4)!=0 ? 1 : 0);
-}

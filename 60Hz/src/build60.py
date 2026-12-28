@@ -66,11 +66,11 @@ shared=out/'shared'
 subprocess.run([sys.executable,str(src/'compile_worker.py')],check=True)
 def bridge(gen):
     model=bundle(current,'model-bridge')
-    model=model[:model.index(b'function modelDriveClearance')]+model[model.index(b'function applyExternalModel'):]
+    model=model[:model.index(b'function modelDriveClearance')]
     return ('var hzGeneration=%d;\n'%gen).encode()+model+b'\n'+bundle(src,'bridge')
 def hud():
     lib=bundle(shared,'tactics')
-    snap=bundle(src,'bridge').split(b'function hzConnect')[0]
+    snap=bundle(src,'bridge').split(b'function hzExternal')[0]
     snap=snap.replace(b'var scene=_root.game;',b'var scene=_root.game; var myMaze=_root.maze; var myTank=scene.tank0; var botTick=_root.tacticsFrame; var hzGeneration=1; var hzDesired=Number(_root.frozen==true);')
     return (b'var hzMaze; var hzWeapon; var hzReply;\n'+snap+lib[:lib.index(b'function tacticsUpdateHud')]+
             bundle(src,'hud')+b'\n'+lib[lib.index(b'function tacticsSetupHud'):])

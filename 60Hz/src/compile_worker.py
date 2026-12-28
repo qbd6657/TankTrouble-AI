@@ -13,7 +13,7 @@ for d in ('初代-Original','一代-Gen1'):
     init=init[init.index('{')+1:init.rindex('}')]
     body=pre+read(d,'maneuvers','laser','arsenal','relocation',*(['duel','position','planning'] if d=='一代-Gen1' else []))
     wall=read('一代-Gen1','model-bridge')
-    body+=wall[wall.index('function modelDriveClearance'):wall.index('function applyExternalModel')]
+    body+=wall[wall.index('function modelDriveClearance'):]
     tactics=read('shared','tactics')
     score=tactics[tactics.index('   tacticsMotionSample(left);'):tactics.index('   tacticsSetMeter(hud.left')]
     lib=tactics.split('function tacticsMeter')[0]+read('shared','arsenal-world')+'\nfunction scoreHud(left,right){\n'+score+'return [a.risk,winA,b.risk,winB];}\n'
@@ -36,7 +36,11 @@ return {scoreHud,wall(id,buttons,applied){
   myTank.modelAppliedControls=applied;
   return modelWallControls(buttons);
 },decide(id,remote){
-  if(id>botTick+1){botEnemyPrevious=undefined;botManeuver=[];botPocketCommands=[];botTracks=[];}
+  if(id>botTick+1){
+    botManeuver=[];botPocketCommands=[];botTracks=[];
+    // Expire cooldown using elapsed game time, without replaying missed actions.
+    botCooldown=Math.max(0,botCooldown-(id-botTick-1)*25/60);
+  }
   botTick=id-1;
   if(remote){return botRemoteSteer(remote);}
   setInputToDoActions();

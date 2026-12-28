@@ -29,4 +29,4 @@ __pycache__/
 # Generated model code. Keep the import stubs under /60Hz.
 *.avm1
 /模型-Models/60Hz/*/brain.mjs
-
+!/模型-Models/60Hz/dot/brain.mjs

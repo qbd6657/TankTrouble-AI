@@ -1,4 +1,4 @@
-function botRelocationCost(cell, enemy, from, flank)
+function botRelocationCost(cell, enemy)
 {
    var s=_root.SCALE;
    var x=(cell.x+0.5)*s;
@@ -17,12 +17,10 @@ function botRelocationCost(cell, enemy, from, flank)
    if(botPreviousCell!=undefined && cell.x==botPreviousCell.x && cell.y==botPreviousCell.y) { cost+=0.88; }
    if(botRejectedCell!=undefined && botTick<botRejectedUntil && cell.x==botRejectedCell.x && cell.y==botRejectedCell.y) { cost+=3.2; }
    cost+=Math.abs(botDifference(heading,myTank._rotation))/270;
-   var cross=(cell.x-from.x)*(enemy._y-myTank._y)-(cell.y-from.y)*(enemy._x-myTank._x);
-   if(cross*flank>0) { cost-=0.12; }
    return cost;
 }
 
-function botStartRelocation(enemy, here, flank)
+function botStartRelocation(enemy, here)
 {
    var exits=_root.tacticsExits(myMaze,here.x,here.y);
    var best;
@@ -30,7 +28,7 @@ function botStartRelocation(enemy, here, flank)
    for(var i=0;i<exits.length;i++)
    {
       var cell=exits[i];
-      var cost=botRelocationCost(cell,enemy,here,flank);
+      var cost=botRelocationCost(cell,enemy);
       if(cost<score) { best=cell; score=cost; }
    }
    if(best==undefined) { return; }
@@ -64,11 +62,11 @@ function botUpdateRelocation(enemy)
       botRejectedUntil=botTick+75;
       botRelocation=undefined;
    }
-   var initiator=(_root.localReplayCount || 0)%2;
-   var delay=myTank.playerNumber==initiator ? 53 : 84;
+   // Stalling is measured in game ticks, independent of archive and seat.
+   var delay=53;
    var stalled=botTick-botProgress.tick>=delay || botTick-botCellSince>=delay+55;
    if(!stalled || botTick<botRelocationRetry || botTick-botLastShot<delay) { return; }
-   botStartRelocation(enemy,here,myTank.playerNumber==initiator ? 1 : -1);
+   botStartRelocation(enemy,here);
 }
 
 function botRelocationStep(pose, goal, route)

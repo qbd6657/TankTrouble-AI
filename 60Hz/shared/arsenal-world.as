@@ -157,6 +157,7 @@ function tacticsMineTrack(mine)
    var start=mine.landed ? {x:mine._x,y:mine._y} : tacticsMineLanding({x:mine.x,y:mine.y,vx:mine.xSpeed,vy:mine.ySpeed});
    start.armed=false;
    var track=[start];
+   track.mine=mine;
    for(var tick=1;tick<=36;tick++)
    {
       var radius=mine.detonating && tick>=mine.detonateCounter ? 0.84*s : 0.22*s;

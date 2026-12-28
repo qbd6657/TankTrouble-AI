@@ -1,6 +1,8 @@
 import {parentPort,workerData} from 'node:worker_threads';
 import {createBrain as initial} from '../初代-Original/brain.mjs';
 import {createBrain as current} from '../一代-Gen1/brain.mjs';
+// Native host uses file URLs. Legacy test harnesses import this source as a data URL.
+const dot=import.meta.url.startsWith('file:') ? (await import('../../模型-Models/60Hz/dot/brain.mjs')).createBrain : undefined;
 
 function distances(root){
     const grid=root.maze;
@@ -36,11 +38,12 @@ function updateTank(t,row,s){
     t.lastFrag=undefined;
 }
 function init(head,grid){
-    const [,,generation,player,scale,ammo,mode,round]=head;
+    // Archive count (7), recording type (14) and league index (15) are for trace60 only.
+    const [,,generation,player,scale,ammo,mode]=head;
     const maze=grid.split(';').map(col=>col.split(',').map(cell=>[+cell[0],+cell[1],+cell[2]]));
     if(maze.length<1||maze.length>32||maze.some(c=>c.length!==maze[0].length||c.length>32))throw Error('map size');
     const tanks=[tank(0),tank(1)];
-    const root={simHz:60,maze,TANKS:2,SCALE:+scale,settingsMaxBullets:+ammo,localMatchMode:mode,localReplayCount:+round||0,
+    const root={simHz:60,maze,TANKS:2,SCALE:+scale,settingsMaxBullets:+ammo,localMatchMode:mode,
       tacticsFrame:0,tacticsKnownMines:{},game:{tank0:tanks[0],tank1:tanks[1],mazebg:{},localToGlobal(){}},
       weaponReady:(t,w)=>w==='bullet'?t.bulletsFired<root.settingsMaxBullets:w===t.currentWeapon && t.ready,
       BULLETHITCHECKINTERVALS:3,BULLETSPEED:1.875,DEATHRAYLIFETIME:72,DEATHRAYWARMUPTIME:36,FRAGDEADLY:0,
@@ -49,21 +52,28 @@ function init(head,grid){
       LASERHITCHECKINTERVALS:30,LASERLIFETIME:19,LASERSPEED:560/19,MINEHITCHECKINTERVALS:4,MINENUMBER:3,
       MINESPEED:5.5*25/60,REMOTEHITCHECKINTERVALS:5,REMOTESPEED:1.875,REMOTETURNSPEED:6.25};
     const me=tanks[+player];
-    const brain=(generation==='0'?initial:current)(root,me,maze);
+    const make=generation==='0'?initial:generation==='1'?current:generation==='2'?dot:null;
+    if(!make)throw Error('unknown local model generation: '+generation);
+    const brain=make(root,me,maze);
     root.distancesForMaze=distances(root);
     return {root,tanks,brain,me,objects:new Map()};
 }
 let session;
-export function step(message){
+export function step(message,observeOrders){
     const [meta,grid,hull,left,right,...objects]=message.split('|');
     const head=meta.split(',');
     const tick=+head[1],remote=+head[8];
     if(grid)session=init(head,grid);
     if(!session)throw Error('missing map');
     const {root,tanks,brain,me}=session;
+    root.observeOrders=typeof observeOrders==="function"?observeOrders:undefined;
     root.tacticsFrame=tick;
     root.rejectedShot=Number(head[12]);
-    root.pendingInput=Number(head[13])&15;
+    // Only the local Gen1 bullet bridge sends a receipt. External wall
+    // requests keep the numeric sequence field and old recordings still load.
+    root.bulletReceipt=head[2]==='1' && remote===0 && /^b-?\d+$/.test(head[11]) ? Number(head[11].slice(1)) : undefined;
+    root.sameFrame=head[16]==='live';
+    root.pendingInput=root.sameFrame?0:Number(head[13])&15;
     updateTank(tanks[0],left,root.SCALE);
     updateTank(tanks[1],right,root.SCALE);
     root.aliveCount=Number(tanks[0].alive)+Number(tanks[1].alive);

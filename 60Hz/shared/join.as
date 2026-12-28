@@ -3,7 +3,7 @@ if(_root.localMatchMode == "human" || _root.localMatchMode == "watch" || _root.l
    _root.originalJoinHandler = _root.onEnterFrame;
    _root.onEnterFrame = function()
    {
-      if(_root.localMatchMode != "human")
+      if(_root.localMatchMode != "human" || _root.rematch!=undefined)
       {
          _root.player1Joined = true;
       }

@@ -37,9 +37,28 @@ function botCurrentPose()
       return cache;
    }
    var angle=(rotation-90)*Math.PI/180;
-   return botPoseRoot={x:x,y:y,rotation:rotation,angle:angle,cos:Math.cos(angle),sin:Math.sin(angle),blocked:false,
+   return botPoseRoot={ownRoute:true,x:x,y:y,rotation:rotation,angle:angle,cos:Math.cos(angle),sin:Math.sin(angle),blocked:false,
       hull:botHull,maze:myMaze,scale:_root.SCALE,forward:myTank.forwardSpeed,backup:myTank.backUpSpeed,turn:myTank.turnSpeed};
 }
+// Preserve room to turn before the trigger circle. A vehicle already
+// inside the buffer can still rotate and drive out along a safe direction.
+function botMineEntry(pose,x,y)
+{
+   var s=_root.SCALE;
+   for(var i=0;i<botZones.length;i++)
+   {
+      var zone=botZones[i],dx=zone.x-x,dy=zone.y-y;
+      if(Math.abs(dx)>0.82*s || Math.abs(dy)>0.82*s) { continue; }
+      var d=dx*dx+dy*dy,ox=zone.x-pose.x,oy=zone.y-pose.y;
+      if(d>=ox*ox+oy*oy || d>0.82*0.82*s*s) { continue; }
+      if(d<0.53*0.53*s*s) { return true; }
+      if(!_root.tacticsLine(x,y,zone.x,zone.y)) { continue; }
+      var cell=_root.tacticsCell(myMaze,x,y);
+      if(_root.tacticsExits(myMaze,cell.x,cell.y).length<3) { return true; }
+   }
+   return false;
+}
+
 function botDrivePose(pose, move, turn)
 {
    if(move==0 && turn==0) { return pose; }
@@ -65,7 +84,9 @@ function botDrivePose(pose, move, turn)
       sin=sin*botArc.cos+previous*sinEnd;
       angle+=turn*botArc.angle;
    }
-   return pose.steps[key]={x:x,y:y,angle:angle,cos:cos,sin:sin,blocked:botPoseBlocked(x,y,cos,sin)};
+   var blocked=botPoseBlocked(x,y,cos,sin) ||
+      (pose.ownRoute && botZones.length && botMineEntry(pose,x,y));
+   return pose.steps[key]={ownRoute:pose.ownRoute,x:x,y:y,angle:angle,cos:cos,sin:sin,blocked:blocked};
 }
 
 function botDriveArc(degrees)
@@ -121,10 +142,24 @@ function botThreats()
    var radius=(weapon=="deathRay" || weapon=="remote" ? 5.4 : 3.2)*_root.SCALE;
    var paths=_root.tacticsPaths();
    botWideTracks=[];
+   var zones=[];
+   var zoneKey="";
    for(var i=0;i<paths.length;i++)
    {
       var track=paths[i];
       if(track.safeFor==myTank) { continue; }
+      // Placed mines constrain reachable space. Only a detonation within
+      // reach is also a timed threat. Never count a dormant mine as a shot.
+      if(track.mine!=undefined)
+      {
+         var mine=track.mine;
+         var spot=track[0];
+         var dx=spot.x-myTank._x,dy=spot.y-myTank._y;
+         var s=_root.SCALE;
+         zones.push({x:spot.x,y:spot.y});
+         zoneKey+=spot.x+","+spot.y+";";
+         if(!mine.detonating || dx*dx+dy*dy>5.76*s*s) { continue; }
+      }
       botWideTracks.push(track);
       if(track.homingOwner==myTank) { botOwnSeeker=track[0]; }
       if(track[1].beam!=undefined || (Math.abs(track[0].x-myTank._x)<radius && Math.abs(track[0].y-myTank._y)<radius))
@@ -136,6 +171,8 @@ function botThreats()
             Math.abs(track[0].y-myTank._y)<1.3*_root.SCALE) { botOwnBurstThreat=true; }
       }
    }
+   botZones=zones;
+   if(botZoneKey!=zoneKey) { botZoneKey=zoneKey; botPoseRoot=undefined; }
    var enemy=_root.game["tank"+(1-myTank.playerNumber)];
    var s=_root.SCALE;
    var dx=enemy._x-myTank._x;
@@ -556,13 +593,19 @@ function botBulletTime(heading, track, turnFrames, maxFrames, origin, targetTank
       if(reuse) { cache.angles[key]=path; }
    }
    var lifetime=maxFrames==undefined ? 130 : Math.min(173,maxFrames);
+   // Long banks extrapolate the final forecast point far beyond the time
+   // the opponent can change lanes. Shorten searches as the magazine fills.
+   if(myTank.currentWeapon=="bullet" && botStillTicks<14)
+   {
+      lifetime=Math.min(lifetime,myTank.bulletsFired==0 ? 116 : myTank.bulletsFired==1 ? 70 : 48);
+   }
    var state=path.p;
    var lastIndex=track.length-1;
    var selfRadius=s*s*0.073;
    // With two shots still in play, prefer a body hit beyond the
    // 36-frame forecast. This only affects search, never game collision.
    var hitRadius=s*s*0.0484;
-   var farRadius=myTank.bulletsFired<2 ? hitRadius : s*s*0.0324;
+   var farRadius=botStillTicks>=14 ? hitRadius : s*s*(myTank.bulletsFired<2 ? 0.0256 : 0.0196);
    var perFrame=_root.BULLETSPEED*s/50;
    var radius=(targetTank==undefined ? 0.221 : 0.34)*s;
    for(var tick=1;tick<=lifetime && tick<path.returnAt;tick++)
@@ -610,13 +653,12 @@ function botShotTime(heading, track, turnFrames, maxFrames, origin)
    if(myTank.currentWeapon!="laser") { return botBulletTime(heading,track,turnFrames,maxFrames,origin); }
    var s = _root.SCALE;
    var steps=_root.LASERHITCHECKINTERVALS;
-   var speed=_root.LASERSPEED*s/(50*steps);
    var radians=(heading-90)*Math.PI/180;
    var dx=Math.cos(radians);
    var dy=Math.sin(radians);
    var x=origin==undefined ? myTank._x : origin.x;
    var y=origin==undefined ? myTank._y : origin.y;
-   var p={x:x+dx*s*4.5/16,y:y+dy*s*4.5/16,vx:dx*speed,vy:dy*speed};
+   var p=botLaserRay(x,y,heading);
    var hitRadius=s*s*0.0484;
    var lifetime=maxFrames==undefined ? _root.LASERLIFETIME : Math.min(_root.LASERLIFETIME,maxFrames);
    for(var tick=1;tick<=lifetime;tick++)
@@ -627,12 +669,12 @@ function botShotTime(heading, track, turnFrames, maxFrames, origin)
       if((Math.abs(p.x-x)>reachX+0.36*s || Math.abs(p.y-y)>reachY+0.36*s) &&
          (Math.abs(p.x-target.x)>reachX+0.22*s || Math.abs(p.y-target.y)>reachY+0.22*s))
       {
-         _root.tacticsAdvanceProjectile(p,steps);
+         for(var skip=0;skip<steps;skip++) { botLaserStep(p); }
          continue;
       }
       for(var step=1;step<=steps;step++)
       {
-         _root.tacticsProjectileStep(p);
+         botLaserStep(p);
          if(tick==1 && step<_root.LASERDEADLY) { continue; }
          var ownX=p.x-x;
          var ownY=p.y-y;
@@ -720,6 +762,35 @@ function botCanSpend(eta, direct)
    return max-myTank.bulletsFired>reserve;
 }
 
+// A corner can reverse both velocity components within a few ticks.
+// Check the launch pose after every override, including the opening shot.
+function botImmediateReturn(enemy,cmd)
+{
+   var p=botDrivePose(botCurrentPose(),cmd.move,cmd.turn);
+   var s=_root.SCALE;
+   var line=botProjectedTrail(p,35);
+   for(var i=1;i<line.length;i++)
+   {
+      var b=line[i];
+      var dx=b.x-enemy._x,dy=b.y-enemy._y;
+      if(dx*dx+dy*dy<0.0324*s*s) { return false; }
+      // Rounding at the end of a wall can flip both axes instead of one.
+      // Reject a grazing trajectory while a reversal can still reach us.
+      if(i<=16)
+      {
+         var cx=Math.floor(Math.round(b.x/s)*s),cy=Math.floor(Math.round(b.y/s)*s);
+         var edge=Math.floor(s/16);
+         var ax=cx-b.x,ay=cy-b.y;
+         if(ax*p.cos>0 && ay*p.sin>0 && Math.abs(Math.abs(ax)-edge)<=1.4 &&
+            Math.abs(Math.abs(ay)-edge)<=1.4 && botGridWall(cx,cy,s)) { return true; }
+      }
+      dx=b.x-p.x;
+      dy=b.y-p.y;
+      if(dx*dx+dy*dy<0.0625*s*s) { return true; }
+   }
+   return false;
+}
+
 function botCloseFire(enemy,sight,threats)
 {
    if(myTank.currentWeapon!="bullet" || sight==undefined || sight.distance>1.12 || Math.abs(sight.turn)>32 ||
@@ -786,14 +857,13 @@ function botShotIntent(enemy, standing, sight)
    var ready=_root.weaponReady(myTank,myTank.currentWeapon) && botCanSpend(0);
    if(myTank.currentWeapon=="laser" && ready && !botLaserLockSafe()) { return undefined; }
    var pose=botCurrentPose();
-   var phase=_root.localMatchMode=="self" ? myTank.playerNumber : 0;
-   var scan=ready && (botTick==botRearmFrame || (botTick+phase)%2==1);
-   var activePlan=botShotPlan!=undefined && botTick-botShotPlan.tick<=26;
+   // At 60 Hz the input deadline is shared. Check both seats every ready frame.
    var track;
-   if(ready && (sight!=undefined || scan || activePlan)) { track=botEnemyTrack(enemy); }
+   if(ready) { track=botEnemyTrack(enemy); }
    if(ready && botCooldown==0 && myTank.currentWeapon=="laser")
    {
-      if(track==undefined) { track=botEnemyTrack(enemy); }
+      var shift=botLaserShiftAim(enemy,pose);
+      if(shift!=undefined) { return shift; }
       var laserShot=botLaserIntent(pose,track);
       if(laserShot!=undefined) { return laserShot; }
    }
@@ -835,15 +905,7 @@ function botShotIntent(enemy, standing, sight)
          return {move:0,turn:nearTurn,fire:false,realign:true,eta:2+sight.distance*24};
       }
    }
-   // Between full scans, check the current heading without advancing
-   // the sweep or interrupting a turn that already has a valid target.
-   if(!scan && ready && botCooldown==0 && myTank.currentWeapon=="bullet" &&
-      myTank.bulletsFired==0 && sight==undefined && !activePlan)
-   {
-      var eta=botBulletTime(myTank._rotation,botEnemyTrack(enemy),0,130);
-      if(eta>0) { return {move:0,turn:0,fire:true,impact:eta,eta:eta}; }
-   }
-   if(scan)
+   if(ready)
    {
       var shot=botShot(enemy,track,sight);
       if(shot != undefined && (botShotPlan==undefined || botTick-botShotPlan.tick>17 || shot.cost+4<botShotPlan.cost))
@@ -1041,23 +1103,481 @@ function botDriveTo(pose, goal, desired)
    return best;
 }
 
+function botCombatOrder(enemy,contact,standing,immediate)
+{
+   botUpdateRelocation(enemy);
+   if(botRelocation==undefined) { botUpdateFlank(enemy); }
+   var chosen={move:0,turn:0,fire:false};
+   botDecision="wait";
+   if(_root.cratesChanged && botHasLaserCrate && botPocketCommands.length>0 &&
+      botTracks.length==0 && !myTank.hitSomething && !botJam && enemy.alive &&
+      _root.tacticsAim(enemy,myTank._x,myTank._y).pressure<0.32)
+   {
+      botPocketCommands=[];
+   }
+   var pocket=botResumePocket();
+   if(pocket!=undefined)
+   {
+      var quick=enemy.alive ? botCloseFire(enemy,botFiringSight(enemy),botTracks) : undefined;
+      chosen=quick==undefined ? pocket : quick;
+      botDecision=quick==undefined ? "evade" : "attack";
+      if(quick!=undefined) { botPocketCommands=[]; }
+   }
+   else if(immediate<(enemy.alive ? (botIncomingGuide==undefined ? 1.1 : 1.31) : 1.7))
+   {
+      var close=enemy.alive ? botCloseFire(enemy,botFiringSight(enemy),botTracks) : undefined;
+      var exit=close==undefined ? botRelocate() : undefined;
+      if(close!=undefined)
+      {
+         chosen=close;
+         botDecision="attack";
+         botManeuver=[];
+      }
+      else if(exit!=undefined && (exit.move!=0 || exit.turn!=0) && botSafety(botTracks,exit.move,exit.turn,3,7)>1.55)
+      {
+         chosen=exit;
+         botManeuver=[];
+      }
+      else
+      {
+         botDecision="evade";
+         var opening=enemy.alive ? botWallDuel(enemy,botFiringSight(enemy),false) : undefined;
+         chosen=opening!=undefined && opening.pocket!=undefined ? opening : botDodge(botTracks,chosen,true);
+      }
+   }
+   else
+   {
+      if(enemy.alive && _root.aliveCount>1) { chosen=botChooseAction(enemy,immediate,contact); }
+      var shotWindow=chosen.closeShot || !botOwnBurstThreat && chosen.fire && immediate>1.8 && chosen.impact<=7;
+      var aimWindow=chosen.realign && botSafety(botTracks,chosen.move,chosen.turn,3,8)>1.65;
+      if(botTracks.length>0 && !shotWindow && !aimWindow && botSafety(botTracks,chosen.move,chosen.turn,5)<(enemy.alive ? 1.55 : 1.9))
+      {
+         var escape=botDodge(botTracks,chosen,false);
+         if(escape.move!=chosen.move || escape.turn!=chosen.turn || standing<1.3 || botManeuver.length>0)
+         {
+            chosen=escape;
+            botDecision="evade";
+         }
+      }
+      else if(botContinueDodge(chosen,standing))
+      {
+         chosen=botManeuver.shift();
+         botDecision="evade";
+      }
+      else { botManeuver=[]; }
+   }
+   if(botClosingPocket(chosen))
+   {
+      var safer=botPocketEscape(botTracks);
+      if(safer!=undefined) { chosen=safer; botDecision="evade"; }
+   }
+   if(!chosen.fire && chosen.move==0 && chosen.turn==0 && botDecision!="evade" && botTick-botProgress.tick>=14)
+   {
+      var unstuck=botPocketEscape(botTracks);
+      if(unstuck!=undefined) { chosen=unstuck; botDecision="evade"; }
+   }
+   if(myTank.currentWeapon=="bullet" && myTank.bulletsFired>=_root.settingsMaxBullets && !chosen.fire &&
+      (chosen.move!=0 || chosen.turn!=0) && botDecision!="evade" &&
+      enemy.alive && _root.tacticsWeaponStock(enemy)>0 && botFiringSight(enemy)!=undefined)
+   {
+      var here=botCurrentPose();
+      var end=botDrivePose(here,chosen.move,chosen.turn);
+      var distance=(here.x-enemy._x)*(here.x-enemy._x)+(here.y-enemy._y)*(here.y-enemy._y);
+      if(distance<2.25*_root.SCALE*_root.SCALE &&
+         (end.x-here.x)*(enemy._x-here.x)+(end.y-here.y)*(enemy._y-here.y)>0.15)
+      {
+         var waypoint=botCoverWaypoint(enemy);
+         if(waypoint!=undefined)
+         {
+            var cover=botSteerTo(here,waypoint,true);
+            var exit=botDrivePose(here,cover.move,cover.turn);
+            if(!exit.blocked) { chosen=cover; }
+         }
+         else if(!botDrivePose(here,-chosen.move,chosen.turn).blocked) { chosen.move=-chosen.move; }
+      }
+   }
+   // Carry speed through a free pivot. Keep stationary firing and evasion plans intact.
+   if(!chosen.fire && chosen.move==0 && chosen.turn && !chosen.realign && !chosen.pocket &&
+      !botPocketCommands.length && !botLane && !botCommit && !botJam && !myTank.hitSomething &&
+      botDecision!="evade" && botDecision!="clear-wall" && botTick-botMovedAt<=1 && botAppliedMove && (!enemy.ready || botTracks.length==0 && botAppliedMove==1 && botTick>25 && botTick-botProgress.tick>=12) &&
+      myTank.currentWeapon=="bullet" && enemy.currentWeapon=="bullet" && enemy.alive &&
+      standing>1.8 && (enemy._x-myTank._x)**2+(enemy._y-myTank._y)**2>2.56*_root.SCALE*_root.SCALE &&
+      botRouteClear(botCurrentPose(),botAppliedMove,chosen.turn) &&
+      botSafety(botTracks,botAppliedMove,chosen.turn,4,14)>1.9)
+   {
+      chosen.move=botAppliedMove;
+   }
+   if(botPocketCommands.length==0) { chosen=botGuardRear(enemy,contact,botKeepMomentum(chosen)); }
+   chosen=botDefendLaser(enemy,chosen);
+   if(chosen.pocket==undefined) { chosen=botAvoidLosingPivot(chosen); }
+   if(chosen.pocket!=undefined) { botPocketCommands=chosen.pocket; botManeuver=[]; }
+   chosen=botAvoidPocketReturn(chosen,enemy);
+   chosen=botGuardCrates(enemy,chosen,standing);
+   var sidestep=botEscapeCrossfire(chosen,botTracks);
+   if(sidestep!=undefined)
+   {
+      chosen=sidestep;
+      botPocketCommands=sidestep.pocket;
+      botManeuver=[];
+      botDecision="evade";
+   }
+   // Reuse the movement solver even in close combat. Keep one trigger owner.
+   var duel=botDuel(enemy,chosen);
+   if(duel!=undefined) { chosen=duel; }
+   else
+   {
+      chosen=botFaceWhileEvading(enemy,chosen);
+      chosen=botCounterfire(enemy,chosen);
+   }
+   chosen=botDuelChoice(enemy,chosen,standing);
+   if(botTracks.length>0) { chosen=botCheckLiveFire(enemy,chosen,standing); }
+   chosen=botPositionGuard(enemy,chosen,standing);
+   var exchange=botCloseExchange(enemy,chosen,standing);
+   if(exchange==undefined) { exchange=botReleaseTurn(enemy,chosen,standing); }
+   var fire=false;
+   if(exchange!=undefined)
+   {
+      chosen=exchange;
+      fire=chosen.fire;
+   }
+   else
+   {
+      fire=myTank.triggerReleased && (chosen.fire || (enemy.alive && botFireOnMove(enemy,chosen)));
+      if(fire && myTank.currentWeapon=="bullet" && enemy.alive && !chosen.confirmed && !chosen.closeShot)
+      {
+         fire=botConfirmShot(enemy,chosen);
+      }
+   }
+   var refined=botRefineFire(enemy,chosen,fire,standing);
+   if(refined!=undefined) { fire=refined; chosen.fire=fire; }
+   var finalOrder=botReviewPlan(enemy,chosen,fire,standing);
+   // A near wall tip has two bounce hypotheses. Resolve it before
+   // building a long route that assumes only the nominal trajectory.
+   var earlyTip=botTips.length && !finalOrder.fire ? botGuardTip(finalOrder.action) : undefined;
+   if(!earlyTip) { finalOrder=botLaneOrder(enemy,finalOrder,standing); }
+   chosen=finalOrder.action;
+   fire=finalOrder.fire;
+   // Every trigger path, including snap shots and changes of direction
+   // made while escaping, must justify spending the last slot.
+   if(fire && myTank.currentWeapon=="bullet" && myTank.bulletsFired==_root.settingsMaxBullets-1 &&
+      !botReserveShot(enemy,chosen))
+   {
+      fire=false;
+      botCommit=undefined;
+      if(!botLane)
+      {
+         botDecision="reserve";
+         chosen=botPositionGuard(enemy,{move:chosen.move,turn:chosen.turn,fire:false},standing);
+      }
+   }
+   var approach=botApproachBend(enemy,fire);
+   if(approach)
+   {
+      chosen=approach;
+      fire=approach.fire;
+      botDecision="approach";
+      botShotPlan=botCommit=botRelocation=undefined;
+   }
+   var field=earlyTip ? undefined : botFieldGuard(enemy,chosen,standing);
+   if(field)
+   {
+      if(chosen.move!=field.move || chosen.turn!=field.turn) { fire=false; }
+      chosen=field;
+      botDecision="field-escape";
+      botManeuver=[];
+      botPocketCommands=[];
+      botLane=botCommit=undefined;
+   }
+   var tip=earlyTip || botGuardTip(chosen);
+   if(tip)
+   {
+      chosen=tip;
+      fire=false;
+      botFieldPlan=botLane=botCommit=undefined;
+      botManeuver=[];
+      botPocketCommands=[];
+      botDecision="tip-escape";
+   }
+   if(enemy.currentWeapon=="laser" || myTank.currentWeapon=="laser")
+   {
+      var escape=botBeamEscape(chosen);
+      if(escape==undefined && enemy.alive && enemy.currentWeapon=="laser" && enemy.laserReady &&
+         myTank.currentWeapon=="bullet" && !fire)
+      {
+         escape=botLaserExit(enemy,chosen);
+      }
+      if(escape!=undefined)
+      {
+         chosen=escape;
+         fire=false;
+         botManeuver=[];
+         botPocketCommands=[];
+         botFieldPlan=botLane=botCommit=botShotPlan=undefined;
+         botDecision="laser-escape";
+      }
+   }
+   return botChooseOrder(enemy,botOffer("route",chosen,fire,botDecision),standing);
+}
+
+function botTrigger(enemy,order)
+{
+   var chosen=order.action,fire=order.fire;
+   if(!fire && order.reason!="reserve" && order.source!="opening" && botDecision!="laser-escape" && botDecision!="tip-escape" && botDecision!="wait-aim" && botDecision!="breakout" && botDecision!="fine-aim" && botDecision!="save-finish" && botPassingShot(enemy,chosen)) { fire=true; botDecision="passing-shot"; }
+   // The selected command is the only pose allowed to launch a shot.
+   var lastRound=myTank.currentWeapon=="bullet" && myTank.bulletsFired==_root.settingsMaxBullets-1;
+   // A steering order can already have the best firing angle. Submit
+   // that exact pose to the same last-round checks without changing course.
+   if(!fire && lastRound && myTank.ready && myTank.triggerReleased &&
+      !botPendingShot && !botTips.length && botTick-botLastShot>=12 && enemy.alive &&
+      enemy.currentWeapon=="bullet" && (botStillTicks>=6 || botStillTicks>=1 && Math.abs(botEnemyYaw)>0.7*enemy.turnSpeed))
+   {
+      var bore=botDrivePose(botCurrentPose(),chosen.move,chosen.turn);
+      var distance=Math.hypot(enemy._x-bore.x,enemy._y-bore.y)/_root.SCALE;
+      var dx=enemy._x-bore.x,dy=enemy._y-bore.y;
+      var centered=dx*bore.cos+dy*bore.sin>0 && Math.abs(dx*bore.sin-dy*bore.cos)<0.075*_root.SCALE;
+      if((centered || botDecision=="align") && !bore.blocked && distance<1.85 && botSightClear(bore.x,bore.y,enemy._x,enemy._y))
+      {
+         var lined={move:chosen.move,turn:chosen.turn,direct:true,impact:Math.max(1,(distance-4.5/16)*50/_root.BULLETSPEED)};
+         if(botReserveShot(enemy,lined)) { chosen=lined; fire=true; botDecision="aligned-shot"; }
+      }
+   }
+   if(fire && lastRound && chosen!=lined && !botReserveShot(enemy,chosen))
+   {
+      fire=false; botCommit=undefined; botDecision="reserve";
+   }
+   if(fire && (botRimShot(enemy,chosen) || botWastefulShot(enemy,chosen) || botKeepReserve(enemy,chosen)))
+   {
+      fire=false;
+      botCommit=botShotPlan=undefined;
+      botDecision="hold-bank";
+   }
+   if(fire && botOverlappingFire(enemy,chosen))
+   {
+      fire=false;
+      botCommit=botShotPlan=undefined;
+      botDecision="hold-lane";
+   }
+   if(fire && botRiskyReturn(enemy,chosen)) { fire=false; botCommit=undefined; botDecision="hold-return"; }
+   // All attack routes, including firing on the move, must agree
+   // with the final heading after the pending input has executed.
+   if(fire && myTank.currentWeapon=="laser" && !botLaserConfirm(enemy,chosen))
+   {
+      fire=false;
+      botShotPlan=undefined;
+      botDecision="laser-track";
+   }
+   if(fire && myTank.currentWeapon=="bullet" && botPendingShot) { fire=false; botDecision="pending-shot"; }
+   if(fire && myTank.currentWeapon=="bullet" && botImmediateReturn(enemy,chosen))
+   {
+      fire=false;
+      botCommit=botShotPlan=undefined;
+      botDecision="hold-return";
+   }
+   return fire;
+}
+
+// Candidate proposals share one observation. Only the winner owns its route.
+// Scores are computed only when two different commands compete.
+function botOffer(source,cmd,fire,reason)
+{
+   return {source:source,action:cmd,fire:!!fire,reason:reason,score:0};
+}
+
+function botSameDrive(a,b)
+{
+   return a.move==b.move && a.turn==b.turn;
+}
+
+function botRateOrder(option,enemy,here,gap,guarded)
+{
+   var cmd=option.action,pose=here,low=1.6;
+   for(var t=1;t<=10;t++)
+   {
+      var next=botDrivePose(pose,t<=5 ? cmd.move : 0,t<=3 ? cmd.turn : 0);
+      if(next.blocked)
+      {
+         if(t==1) { option.blocked=true; return -100; }
+         break;
+      }
+      pose=next;
+      low=Math.min(low,botFieldRoom(pose,t),botManeuverMargin(botTips,t+1,pose));
+   }
+   var angle=Math.abs(botDifference(botBearing(enemy._x-pose.x,enemy._y-pose.y),pose.angle*180/Math.PI+90));
+   option.clearance=low;
+   option.error=angle;
+   var score=low<1.01 ? -12+low*5 : 2*low;
+   if(gap<2.2)
+   {
+      // Compare the two firing windows in game ticks, including the next
+      // free slot. A turn away from a ready gun has an immediate cost.
+      var ex=enemy._x-pose.x,ey=enemy._y-pose.y;
+      var rival=Math.abs(botDifference(botBearing(-ex,-ey),enemy._rotation));
+      var ourTurn=angle/myTank.turnSpeed,enemyTurn=rival/enemy.turnSpeed;
+      score-=Math.min(angle,120)*0.018;
+      if(enemy.ready && enemyTurn<8 && botSightClear(pose.x,pose.y,enemy._x,enemy._y))
+      {
+         var delay=option.fire ? 0 : (myTank.ready ? ourTurn : 12);
+         var lost=Math.max(0,Math.min(12,delay-enemyTurn));
+         option.exposure=lost;
+         score-=lost*0.19;
+      }
+   }
+   if(option.fire) { score+=cmd.closeShot || cmd.impact<=10 ? 4 : (cmd.direct ? 1.9 : 1.15); }
+   if((option.source=="route" || option.source=="counter") && guarded) { score+=1.4; }
+   if(option.source=="bearing") { score+=0.35; }
+   if(option.source=="contact") { score+=0.32; }
+   if(option.source=="pressure") { score+=0.22; }
+   if(option.reason=="breakout") { score+=1.55; }
+   return score;
+}
+
+function botChooseOrder(enemy,route,standing)
+{
+   var base=route.action;
+   var offers=[route];
+   var guarded=!!(botLane || botFieldPlan || botPocketCommands.length);
+   var live=enemy.alive && myTank.currentWeapon=="bullet" && enemy.currentWeapon=="bullet" && !myTank.remoteControlling;
+   var tip=route.reason=="tip-escape";
+   var pressure,contact,bearing;
+   if(live && !tip)
+   {
+      var commit=botCommit;
+      var result=botPressureOrder(enemy,base,route.fire,standing);
+      var proposedCommit=botCommit;
+      botCommit=commit;
+      if(result.cmd!=base || result.fire!=route.fire || botDecision!=route.reason)
+      {
+         pressure=botOffer("pressure",result.cmd,result.fire,botDecision);
+         offers.push(pressure);
+      }
+      botDecision=route.reason;
+      // A shot veto applies to this exact muzzle, never to another heading.
+      if(pressure && !pressure.fire && route.fire && botSameDrive(base,pressure.action))
+      {
+         route.fire=false;
+         route.reason=pressure.reason;
+      }
+      botDecision=route.reason;
+      contact=botContactOrder(enemy,base,route.fire,standing);
+      // A pressure forecast declining to fire is not a global veto.
+      // Independently validated intercepts still pass the shared trigger checks.
+      if(contact) { offers.push(botOffer("contact",contact,contact.fire,contact.reason)); }
+      botDecision=route.reason;
+      if(!route.fire)
+      {
+         bearing=botMaintainBearing(enemy,base);
+         if(bearing!=base) { offers.push(botOffer("bearing",bearing,false,botDecision)); }
+      }
+   }
+   // A field route owns the drive, not the trigger. Evaluate its muzzle
+   // even if the movement planner never requested an attack.
+   if(live && guarded && !tip && !route.fire && (!contact || !contact.fire) &&
+      (!pressure || pressure.reason!="wait-aim" && pressure.reason!="save-finish") &&
+      myTank.triggerReleased && myTank.ready && !botPendingShot && !_root.tacticsShieldActive(enemy))
+   {
+      var room=_root.settingsMaxBullets-myTank.bulletsFired;
+      var range=Math.hypot(enemy._x-myTank._x,enemy._y-myTank._y)/_root.SCALE;
+      if(room>=2 && range<1.55 && range>0.36)
+      {
+         var muzzle=botDrivePose(botCurrentPose(),base.move,base.turn);
+         var check=!muzzle.blocked && botContactShot(muzzle,enemy,range,room);
+         if(check && check.quality>=0.42 && check.eta<=24)
+         {
+            var shot={move:base.move,turn:base.turn,fire:true,direct:true,impact:check.eta};
+            if(botConfirmShot(enemy,shot)) { offers.push(botOffer("counter",shot,true,"route-shot")); }
+         }
+      }
+   }
+   // Evaluate trigger permission before scoring. A rejected shot must
+   // not earn a firing bonus or cancel the active route of another offer.
+   if(offers.length>1)
+   {
+      var remembered=botCommit,rememberedShot=botShotPlan;
+      for(var n=0;n<offers.length;n++)
+      {
+         var test=offers[n];
+         if(!test.fire) { continue; }
+         botDecision=test.reason;
+         test.checked=true;
+         test.fire=botTrigger(enemy,test);
+         if(!test.fire)
+         {
+            test.veto=botDecision;
+            test.dropPlan=botShotPlan==undefined;
+            test.dropCommit=botCommit==undefined;
+         }
+         botCommit=remembered;
+         botShotPlan=rememberedShot;
+      }
+   }
+   var winner=route;
+   if(offers.length>1)
+   {
+      var here=botCurrentPose(),gap=Math.hypot(enemy._x-here.x,enemy._y-here.y)/_root.SCALE;
+      for(var i=0;i<offers.length;i++)
+      {
+         var opt=offers[i];
+         // A validated escape cannot be displaced by a short aim forecast.
+         // The challenger must preserve its motion or clear the entire route.
+         if(i && guarded && !botSameDrive(base,opt.action) && opt.source!="bearing" &&
+            opt.reason!="breakout" && !opt.action.closeShot)
+         {
+            var horizon=botFieldPlan ? botFieldPlan.path.length : 0;
+            var q=botDrivePose(here,opt.action.move,opt.action.turn);
+            var clear=!q.blocked && botFieldRoom(q,1)>=1.1;
+            for(var j=0;clear && j<horizon;j++)
+            {
+               var future=botFieldPlan.path[j];
+               q=botDrivePose(q,future.move,future.turn);
+               clear=!q.blocked && botFieldRoom(q,j+2)>=1.08 && botManeuverMargin(botTips,j+2,q)>=1.08;
+            }
+            if(!clear || !horizon && !opt.fire)
+            {
+               opt.reject="route-risk";
+               opt.score=-Infinity;
+               continue;
+            }
+         }
+         opt.score=botRateOrder(opt,enemy,here,gap,guarded && (!bearing || bearing==base));
+         if(opt.score>winner.score) { winner=opt; }
+      }
+   }
+   if(pressure && (winner==pressure || winner.reason==pressure.reason)) { botCommit=proposedCommit; }
+   var changed=!botSameDrive(base,winner.action);
+   if(pressure && winner==pressure && winner.reason=="breakout") { changed=true; }
+   if(changed)
+   {
+      if(winner.reason!="track-exit") { botFieldPlan=undefined; }
+      botLane=botCommit=botShotPlan=undefined;
+      botPocketCommands=[];
+      botManeuver=[];
+   }
+   if(pressure && pressure.reason=="breakout" && winner!=pressure) { botBreakout=undefined; }
+   if(contact && winner.source!="contact") { botCornerPlan=undefined; }
+   if(winner.dropPlan) { botShotPlan=undefined; }
+   if(winner.dropCommit) { botCommit=undefined; }
+   botDecision=winner.veto || winner.reason;
+   if(_root.observeOrders) { _root.orderOptions=offers; }
+   return winner;
+}
+
+
 function botChooseAction(enemy, standing, contact)
 {
    var sight=botFiringSight(enemy);
    var attack=botCloseFire(enemy,sight,botTracks);
    var scanned=false;
    var pickup;
-   // A clear retreat beats waiting to line up a distant shot. Recheck the
-   // next leg each tick so a new threat or losing the race cancels pursuit.
-   if(attack==undefined && botHasLaserCrate && myTank.currentWeapon=="bullet" && standing>=1.65 &&
-      (sight==undefined || sight.distance>1.45 && _root.tacticsAim(enemy,myTank._x,myTank._y).pressure<0.32))
+   // Re-evaluate the route even when a distant gun points at this cell.
+   if(attack==undefined && botHasLaserCrate && myTank.currentWeapon=="bullet" && standing>=1.65)
    {
       scanned=true;
+      var continuing=botPickupCrate!=undefined && botPickupCrate.weapon=="laser";
       pickup=_root.localMatchMode=="self" ? botCratePickup(enemy,standing) : botLaserPickup(enemy,standing);
       if(pickup!=undefined && botPickupCrate.weapon=="laser")
       {
-         var drive=botSteerTo(botCurrentPose(),pickup);
-         if(botSafety(botTracks,drive.move,drive.turn,5,24)>1.45)
+         var drive=botLaserPickupDrive(enemy,pickup,continuing);
+         if(drive!=undefined)
          {
             botShotPlan=botFlankGoal=botCoverGoal=botRelocation=undefined;
             botDecision="pickup";
@@ -1405,6 +1925,8 @@ function botCounterfire(enemy, chosen)
 if(((_root.localMatchMode == "human" || _root.localMatchMode == "watch") && this._name == "laikaController1") ||
    (_root.localMatchMode == "self" && (this._name == "localAIController0" || this._name == "localAIController1")))
 {
+   var botBendRoute;
+   var botTips=[],botFieldPlan,botFieldRetry=0;
    var botRays=[],botWideTracks=[],botLane,botLaneRetry=0;
    var botMotionHistory=[];
    var botJam=0;
@@ -1426,6 +1948,12 @@ if(((_root.localMatchMode == "human" || _root.localMatchMode == "watch") && this
    var botCooldown = 0;
    var botShotPlan;
    var botLaserForecast;
+   var botBreakout;
+   var botRetryBreak=0;
+   var botRunTicks=0;
+   var botLaserBend;
+   var botLaserShift;
+   var botLaserAcquired;
    var botGoal;
    var botCoverGoal;
    var botCoverUntil=0;
@@ -1454,11 +1982,13 @@ if(((_root.localMatchMode == "human" || _root.localMatchMode == "watch") && this
    var botPlanWallCache={};
    var botNextSearch=0;
    var botProgress;
+   var botPeekRetry=0;
    var botFlankGoal;
    var botFlankUntil=0;
    var botFlankRetry=0;
    var botPreviousHeading;
    var botLastShot=0;
+   var botPendingShot,botRetryUntil=-1;
    var botReverseRun=0;
    var botHull=[];
    var botHullRadius=0;
@@ -1466,6 +1996,8 @@ if(((_root.localMatchMode == "human" || _root.localMatchMode == "watch") && this
    var botHullWeapon;
    var botArc;
    var botPoseRoot;
+   var botZones=[];
+   var botZoneKey="";
    var botForecast=[];
    var botBulletPaths;
    var botOwnPriorX;
@@ -1500,6 +2032,26 @@ if(((_root.localMatchMode == "human" || _root.localMatchMode == "watch") && this
       var enemy = _root.game["tank"+(1-myTank.playerNumber)];
       if(!myTank.alive || myMaze == undefined) { return; }
       botTick++;
+      // In live play the next snapshot already contains the shot receipt.
+      // Legacy recordings allowed two additional ticks for delivery.
+      if(botPendingShot)
+      {
+         var sent=botPendingShot;
+         if(myTank.currentWeapon!="bullet" || _root.bulletReceipt==sent.tick)
+         {
+            botPendingShot=undefined;
+         }
+         else if(_root.rejectedShot==sent.tick || botTick-sent.tick>=(_root.sameFrame ? 1 : 3))
+         {
+            botLastShot=sent.last;
+            botCooldown=Math.max(0,sent.cool-(botTick-sent.tick-1)*25/60);
+            botPreviousHeading=sent.heading;
+            botLastOrigin=sent.origin;
+            botPendingShot=botShotPlan=botCommit=undefined;
+            botRearmFrame=botTick;
+            if(_root.rejectedShot!=sent.tick) { botRetryUntil=botTick+3; }
+         }
+      }
       // A rejected request consumed neither a shot nor a cooldown in the game.
       if(_root.rejectedShot>0 && _root.rejectedShot==botLastShot)
       {
@@ -1532,6 +2084,7 @@ if(((_root.localMatchMode == "human" || _root.localMatchMode == "watch") && this
          if(myTank.currentWeapon!="bullet") { botPickupCrate=botPickupProgress=undefined; }
          if(myTank.currentWeapon=="laser")
          {
+            botLaserAcquired=botTick;
             botCooldown=0;
             botShotPlan=botCoverGoal=botRelocation=botFlankGoal=undefined;
             botRearmFrame=botTick;
@@ -1562,15 +2115,27 @@ if(((_root.localMatchMode == "human" || _root.localMatchMode == "watch") && this
       {
          if(botEnemyPrevious != undefined)
          {
-            botEnemyVX=0.30*botEnemyVX+0.70*(enemy._x-botEnemyPrevious.x);
-            botEnemyVY=0.30*botEnemyVY+0.70*(enemy._y-botEnemyPrevious.y);
-            var turn=botDifference(enemy._rotation,botEnemyPrevious.rotation);
+            var elapsed=Math.max(1,botTick-botEnemyPrevious.tick);
+            var axis=(enemy._rotation-90)*Math.PI/180;
+            var speed=((enemy._x-botEnemyPrevious.x)*Math.cos(axis)+(enemy._y-botEnemyPrevious.y)*Math.sin(axis))/elapsed;
+            if(Math.abs(speed)>0.009*_root.SCALE)
+            {
+               var sign=Math.sign(speed);
+               if(sign*botDriveSign<0) { botLastFlip=botTick; }
+               botDriveSign=sign;
+            }
+            var retain=Math.pow(0.30,elapsed);
+            botEnemyVX=retain*botEnemyVX+(1-retain)*(enemy._x-botEnemyPrevious.x)/elapsed;
+            botEnemyVY=retain*botEnemyVY+(1-retain)*(enemy._y-botEnemyPrevious.y)/elapsed;
+            var turn=botDifference(enemy._rotation,botEnemyPrevious.rotation)/elapsed;
             botEnemyYaw=turn*botEnemyLastTurn>0 ? 0.5*(turn+botEnemyLastTurn) : 0;
             botEnemyLastTurn=turn;
          }
-         botEnemyPrevious={x:enemy._x,y:enemy._y,rotation:enemy._rotation};
+         botEnemyPrevious={tick:botTick,x:enemy._x,y:enemy._y,rotation:enemy._rotation};
       }
       botStillTicks=botEnemyVX*botEnemyVX+botEnemyVY*botEnemyVY<0.000009*_root.SCALE*_root.SCALE ? botStillTicks+1 : 0;
+      botRunTicks=enemy.alive && !enemy.hitSomething && Math.abs(botEnemyYaw)<0.3 &&
+         botEnemyVX*botEnemyVX+botEnemyVY*botEnemyVY>0.00035*_root.SCALE*_root.SCALE ? botRunTicks+1 : 0;
       botObserveMotion();
       if(myTank.currentWeapon=="bullet" && enemy.currentWeapon=="bullet" && _root.pendingInput)
       {
@@ -1588,6 +2153,7 @@ if(((_root.localMatchMode == "human" || _root.localMatchMode == "watch") && this
       botEnemyCount=enemy.bulletsFired;
       botOwnCount=myTank.bulletsFired;
       botWatchRays();
+      botTips=botTipRisks();
       if(newShot || botTick%2==1 || botTick==botRearmFrame || !enemy.alive || botOwnBurstThreat || botIncomingGuide!=undefined) { botTracks=botThreats(); }
       else
       {
@@ -1612,154 +2178,27 @@ if(((_root.localMatchMode == "human" || _root.localMatchMode == "watch") && this
          else { botGatlingHidden++; }
       }
       botTrackProgress();
-      botUpdateRelocation(enemy);
-      if(botRelocation==undefined) { botUpdateFlank(enemy); }
-      var chosen={move:0,turn:0,fire:false};
-      botDecision="wait";
-      if(_root.cratesChanged && botHasLaserCrate && botPocketCommands.length>0 &&
-         botTracks.length==0 && !myTank.hitSomething && !botJam && enemy.alive &&
-         _root.tacticsAim(enemy,myTank._x,myTank._y).pressure<0.32)
+      var departure=botEarlyCrossing(enemy);
+      var reason="cross-lane";
+      if(!departure && (botTick<=5 || botSpawnLeg))
       {
-         botPocketCommands=[];
+         departure=botSpawnOrder(enemy);
+         if(departure) { reason=departure.fire ? "exit-shot" : "exit-turn"; }
       }
-      var pocket=botResumePocket();
-      if(pocket!=undefined)
+      var order;
+      if(departure)
       {
-         var quick=enemy.alive ? botCloseFire(enemy,botFiringSight(enemy),botTracks) : undefined;
-         chosen=quick==undefined ? pocket : quick;
-         botDecision=quick==undefined ? "evade" : "attack";
-         if(quick!=undefined) { botPocketCommands=[]; }
+         botDecision=reason;
+         order=botOffer("opening",departure,departure.fire,reason);
+         if(_root.observeOrders) { _root.orderOptions=[order]; }
       }
-      else if(immediate<(enemy.alive ? (botIncomingGuide==undefined ? 1.1 : 1.31) : 1.7))
+      else { order=botCombatOrder(enemy,contact,standing,immediate); }
+      var chosen=order.action;
+      var fire=order.checked ? order.fire : botTrigger(enemy,order);
+      if(_root.observeOrders)
       {
-         var close=enemy.alive ? botCloseFire(enemy,botFiringSight(enemy),botTracks) : undefined;
-         var exit=close==undefined ? botRelocate() : undefined;
-         if(close!=undefined)
-         {
-            chosen=close;
-            botDecision="attack";
-            botManeuver=[];
-         }
-         else if(exit!=undefined && (exit.move!=0 || exit.turn!=0) && botSafety(botTracks,exit.move,exit.turn,3,7)>1.55)
-         {
-            chosen=exit;
-            botManeuver=[];
-         }
-         else
-         {
-            botDecision="evade";
-            var opening=enemy.alive ? botWallDuel(enemy,botFiringSight(enemy),false) : undefined;
-            chosen=opening!=undefined && opening.pocket!=undefined ? opening : botDodge(botTracks,chosen,true);
-         }
-      }
-      else
-      {
-         if(enemy.alive && _root.aliveCount>1) { chosen=botChooseAction(enemy,immediate,contact); }
-         var shotWindow=chosen.closeShot || !botOwnBurstThreat && chosen.fire && immediate>1.8 && chosen.impact<=7;
-         var aimWindow=chosen.realign && botSafety(botTracks,chosen.move,chosen.turn,3,8)>1.65;
-         if(botTracks.length>0 && !shotWindow && !aimWindow && botSafety(botTracks,chosen.move,chosen.turn,5)<(enemy.alive ? 1.55 : 1.9))
-         {
-            var escape=botDodge(botTracks,chosen,false);
-            if(escape.move!=chosen.move || escape.turn!=chosen.turn || standing<1.3 || botManeuver.length>0)
-            {
-               chosen=escape;
-               botDecision="evade";
-            }
-         }
-         else if(botContinueDodge(chosen,standing))
-         {
-            chosen=botManeuver.shift();
-            botDecision="evade";
-         }
-         else { botManeuver=[]; }
-      }
-      if(botClosingPocket(chosen))
-      {
-         var safer=botPocketEscape(botTracks);
-         if(safer!=undefined) { chosen=safer; botDecision="evade"; }
-      }
-      if(!chosen.fire && chosen.move==0 && chosen.turn==0 && botDecision!="evade" && botTick-botProgress.tick>=14)
-      {
-         var unstuck=botPocketEscape(botTracks);
-         if(unstuck!=undefined) { chosen=unstuck; botDecision="evade"; }
-      }
-      if(myTank.currentWeapon=="bullet" && myTank.bulletsFired>=_root.settingsMaxBullets && !chosen.fire &&
-         (chosen.move!=0 || chosen.turn!=0) && botDecision!="evade" &&
-         enemy.alive && _root.tacticsWeaponStock(enemy)>0 && botFiringSight(enemy)!=undefined)
-      {
-         var here=botCurrentPose();
-         var end=botDrivePose(here,chosen.move,chosen.turn);
-         var distance=(here.x-enemy._x)*(here.x-enemy._x)+(here.y-enemy._y)*(here.y-enemy._y);
-         if(distance<2.25*_root.SCALE*_root.SCALE &&
-            (end.x-here.x)*(enemy._x-here.x)+(end.y-here.y)*(enemy._y-here.y)>0.15)
-         {
-            var waypoint=botCoverWaypoint(enemy);
-            if(waypoint!=undefined)
-            {
-               var cover=botSteerTo(here,waypoint,true);
-               var exit=botDrivePose(here,cover.move,cover.turn);
-               if(!exit.blocked) { chosen=cover; }
-            }
-            else if(!botDrivePose(here,-chosen.move,chosen.turn).blocked) { chosen.move=-chosen.move; }
-         }
-      }
-      if(botPocketCommands.length==0) { chosen=botGuardRear(enemy,contact,botKeepMomentum(chosen)); }
-      chosen=botDefendLaser(enemy,chosen);
-      if(chosen.pocket==undefined) { chosen=botAvoidLosingPivot(chosen); }
-      if(chosen.pocket!=undefined) { botPocketCommands=chosen.pocket; botManeuver=[]; }
-      chosen=botAvoidPocketReturn(chosen,enemy);
-      chosen=botGuardCrates(enemy,chosen,standing);
-      var sidestep=botEscapeCrossfire(chosen,botTracks);
-      if(sidestep!=undefined)
-      {
-         chosen=sidestep;
-         botPocketCommands=sidestep.pocket;
-         botManeuver=[];
-         botDecision="evade";
-      }
-      // Reuse the movement solver even in close combat. Keep one trigger owner.
-      var duel=botDuel(enemy,chosen);
-      if(duel!=undefined) { chosen=duel; }
-      else
-      {
-         chosen=botFaceWhileEvading(enemy,chosen);
-         chosen=botCounterfire(enemy,chosen);
-      }
-      chosen=botDuelChoice(enemy,chosen,standing);
-      if(botTracks.length>0) { chosen=botCheckLiveFire(enemy,chosen,standing); }
-      chosen=botPositionGuard(enemy,chosen,standing);
-      var exchange=botCloseExchange(enemy,chosen,standing);
-      if(exchange==undefined) { exchange=botReleaseTurn(enemy,chosen,standing); }
-      var fire=false;
-      if(exchange!=undefined)
-      {
-         chosen=exchange;
-         fire=chosen.fire;
-      }
-      else
-      {
-         fire=myTank.triggerReleased && (chosen.fire || (enemy.alive && botFireOnMove(enemy,chosen)));
-         if(fire && myTank.currentWeapon=="bullet" && enemy.alive && !chosen.confirmed && !chosen.closeShot)
-         {
-            fire=botConfirmShot(enemy,chosen);
-         }
-      }
-      var finalOrder=botReviewPlan(enemy,chosen,fire,standing);
-      finalOrder=botLaneOrder(enemy,finalOrder,standing);
-      chosen=finalOrder.action;
-      fire=finalOrder.fire;
-      // Every trigger path, including snap shots and changes of direction
-      // made while escaping, must justify spending the last slot.
-      if(fire && myTank.currentWeapon=="bullet" && myTank.bulletsFired==_root.settingsMaxBullets-1 &&
-         !botReserveShot(enemy,chosen))
-      {
-         fire=false;
-         botCommit=undefined;
-         if(!botLane)
-         {
-            botDecision="reserve";
-            chosen=botPositionGuard(enemy,{move:chosen.move,turn:chosen.turn,fire:false},standing);
-         }
+         _root.observeOrders(_root.orderOptions,order,fire,botDecision);
+         _root.orderOptions=undefined;
       }
       if(chosen.move!=0) { botAppliedMove=chosen.move; botMovedAt=botTick; }
       if(chosen.turn!=0) { botAppliedTurn=chosen.turn; botTurnedAt=botTick; }
@@ -1774,11 +2213,18 @@ if(((_root.localMatchMode == "human" || _root.localMatchMode == "watch") && this
       {
          myTank.fire=true;
          if(chosen.dropMine) { botLastMine={x:myTank._x,y:myTank._y}; }
+         if(myTank.currentWeapon=="bullet" && _root.bulletReceipt!=undefined)
+         {
+            botPendingShot={tick:botTick,last:botLastShot,cool:botCooldown,heading:botPreviousHeading,origin:botLastOrigin};
+            botRetryUntil=-1;
+         }
          botLastShot=botTick;
          botReverseRun=0;
          botCooldown=chosen.direct ? 5+Math.min(5,myTank.bulletsFired*2) : 7+Math.min(8,myTank.bulletsFired*2);
          if(myTank.currentWeapon=="bullet")
          {
+            var muzzlePose=botDrivePose(botCurrentPose(),chosen.move,chosen.turn);
+            botLastOrigin={x:muzzlePose.x,y:muzzlePose.y};
             botPreviousHeading=myTank._rotation+chosen.turn*myTank.turnSpeed;
          }
          botShotPlan=undefined;

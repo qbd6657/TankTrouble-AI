@@ -44,7 +44,7 @@ function botPositionGuard(enemy,action,standing)
    var s=_root.SCALE;
    var gap=Math.sqrt((enemy._x-here.x)*(enemy._x-here.x)+(enemy._y-here.y)*(enemy._y-here.y))/s;
    var finalSlot=myTank.bulletsFired==_root.settingsMaxBullets-1;
-   var empty=enemy.alive && gap<1.45 && (myTank.bulletsFired>=_root.settingsMaxBullets || finalSlot && (gap<0.88 || botDecision=="reserve")) &&
+   var empty=enemy.alive && gap<1.45 && (myTank.bulletsFired>=_root.settingsMaxBullets || finalSlot && (gap<0.88 || botDecision=="reserve" && !botSettledLine(enemy,here))) &&
       _root.weaponReady(enemy,enemy.currentWeapon) && _root.tacticsLine(here.x,here.y,enemy._x,enemy._y);
    var edge=botEdgeCost(here);
    var next=botDrivePose(here,action.move,action.turn);

@@ -52,11 +52,11 @@ function publish(){
     for(let n=1;n<=count;n++){
         const file=path.join(source,'round-'+n+'.sol'),s=summaries?.['r'+n];
         const time=s?.startedAt||s?.savedAt||(hz==='25Hz' && fs.existsSync(file)?Math.floor(fs.statSync(file).mtimeMs):0);
-        rows.push({n,file,time});
+        rows.push({n,file,time,leagueGame:s?.leagueGame});
     }
     rows.sort((a,b)=>a.time-b.time||a.n-b.n);
     for(const [j,r] of rows.entries()){
-        const name='第'+String(j+1).padStart(3,'0')+'局-Round-'+String(j+1).padStart(3,'0')+'.sol';
+        const name='第'+String(j+1).padStart(3,'0')+'局-Round-'+String(j+1).padStart(3,'0')+(r.leagueGame>0?'-评分对局-'+r.leagueGame:'')+'.sol';
         const dst=path.join(target,name);
         if(fs.existsSync(dst))continue;
         if(!fs.existsSync(r.file))continue;

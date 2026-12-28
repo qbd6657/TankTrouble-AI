@@ -1001,10 +1001,12 @@ if(((_root.localMatchMode == "human" || _root.localMatchMode == "watch") && this
       {
          if(botEnemyPrevious != undefined)
          {
-            botEnemyVX=0.48*botEnemyVX+0.52*(enemy._x-botEnemyPrevious.x);
-            botEnemyVY=0.48*botEnemyVY+0.52*(enemy._y-botEnemyPrevious.y);
+            var elapsed=Math.max(1,botTick-botEnemyPrevious.tick);
+            var retain=Math.pow(0.48,elapsed);
+            botEnemyVX=retain*botEnemyVX+(1-retain)*(enemy._x-botEnemyPrevious.x)/elapsed;
+            botEnemyVY=retain*botEnemyVY+(1-retain)*(enemy._y-botEnemyPrevious.y)/elapsed;
          }
-         botEnemyPrevious={x:enemy._x,y:enemy._y};
+         botEnemyPrevious={tick:botTick,x:enemy._x,y:enemy._y};
       }
       var newShot=enemy.bulletsFired>botEnemyCount || myTank.bulletsFired>botOwnCount;
       botEnemyCount=enemy.bulletsFired;
