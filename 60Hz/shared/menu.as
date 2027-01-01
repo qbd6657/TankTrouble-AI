@@ -148,7 +148,7 @@ function selectRating(index)
    var d=p.detail;
    d.info.text=p.names[Number(t[0])]+"    "+(Number(t[1]) ? t[2]+" 胜    "+(t[1]-t[2]-t[3])+" 负    "+t[3]+" 平" : "等待首次评分");
    d.sample.text=Number(t[1]) ? "排名 "+t[12] : "未评分";
-   d.counts.text=Number(t[1]) ? "直接击败 "+t[9]+" 局      存活 "+t[10]+" 局      自击 "+t[11]+" 局      战绩分 "+t[13]+"     占优 "+t[14]+" / "+p.groups+" 组" : "每张图 42 局，打完一张图后显示累计评分。";
+   d.counts.text=Number(t[1]) ? "直接击败 "+t[9]+" 局      存活 "+t[10]+" 局      自击 "+t[11]+" 局      战绩分 "+t[13] : "每张图 42 局，打完一张图后显示累计评分。";
 }
 function startLeague(fresh)
 {
@@ -216,10 +216,10 @@ function leagueScores(l)
       for(var j=0;j<l.names.length;j++) { if(a.versus[j]>2*completed) { a.series++; } }
       a.points=Math.round(5000*points/games)/100;
       // Keep a 100-point maximum regardless of roster size. Round once, after weighting.
-      a.score=Math.round((4250*points+1000*a.h+1000*completed*a.series)/games)/100;
+      a.score=Math.round((4000*points+1000*(a.h+a.s))/games)/100;
    }
    ranked.sort(function(a,b) { return b.score-a.score; });
-   var result=l.n+",3"; var rank=1;
+   var result=l.n+",4"; var rank=1;
    for(i=0;i<l.stats.length;i++)
    {
       a=ranked[i];
@@ -275,7 +275,28 @@ function fillRatings(text)
       if(text) { _root.leagueNotice="评分结果无效，请重新评分"; }
       parts=["0"];
    }
-   p.groups=legacy ? p.names.length-2 : p.names.length-1;
+   // Re-rank stored results from raw counts without touching the saved league.
+   if(Number(summary[0])>0 && Number(summary[1])==3 && parts.length>1)
+   {
+      var oldRows=[];
+      for(var k=1;k<parts.length;k++)
+      {
+         var r=parts[k].split(",");
+         if(Number(r[1])>0 && r.length>=11)
+         {
+            r[4]=Math.round((4000*(2*r[2]+Number(r[3]))+1000*(Number(r[9])+Number(r[10])))/r[1])/100;
+         }
+         oldRows.push(r);
+      }
+      oldRows.sort(function(a,b) { return b[4]-a[4]; });
+      var oldRank=1;
+      for(k=0;k<oldRows.length;k++)
+      {
+         if(k>0 && oldRows[k][4]!=oldRows[k-1][4]) { oldRank=k+1; }
+         oldRows[k][12]=oldRank;
+         parts[k+1]=oldRows[k].join(",");
+      }
+   }
    for(var k=parts.length-1;k<p.names.length;k++) { parts.push(k+",0,0,0,—,—,-,-,—"); }
    var saved=leagueProgress();
    var done=saved==undefined ? 0 : Math.floor(saved.n/42);
@@ -340,9 +361,9 @@ function ratingHelp()
    var h=ratingBox(p,"help",0,62,652,372,0xffffff);
    var lines=["七个模型两两对战，每组 10 局，每个模型 60 局，共 210 局。",
       "每次随机生成 5 张不同地图。所有组合共用同一批地图，逐图交换出生位。",
-      "综合分 = 战绩分 × 85% + 直接击败率 × 10% + 占优组占比 × 5%。",
+      "综合分 = 战绩分 × 80% + 存活率 × 10% + 直接击败率 × 10%。",
       "战绩分按胜 1、平 0.5、负 0 计算，再折算为百分制。",
-      "对手自击不计直接击败。对同一对手胜多于负算占优，六组共计最多 5 分。",
+      "对手自击不计直接击败。存活按结算时仍在场的局数计算。",
       "有 Hybrid 或 Hybrid Night2 时只用普通弹。其余组合（含 Dot）随机刷激光。",
       "每局限时 60 秒，双方存活算平。逐局保存，未打完的局重打。",
       "每 42 局更新累计评分。涉及一代的对局保存回放。"];

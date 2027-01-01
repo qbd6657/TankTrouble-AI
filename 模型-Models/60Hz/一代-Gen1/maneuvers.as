@@ -811,8 +811,9 @@ function botAttackLane(enemy, start)
          var clear=d<4.2 && _root.tacticsLine(x,y,enemy._x,enemy._y);
          var score=flank*0.78+(clear ? 1.15 : 0)+0.24*Math.min(3,choices.length);
          score-=botCoverCost(enemy,x,y)*0.7+Math.max(0,distances[node.x][node.y]-distance)*0.38+node.depth*0.19;
-         score-=botMineCost(x,y);
+         score-=botMineCost(x,y)+2.3*botPocketCost(enemy,x,y);
          if(choices.length<2) { score-=0.75; }
+          if(node.depth>1 && botPocketCost(enemy,(node.first.x+0.5)*s,(node.first.y+0.5)*s)>0) { score-=1.4; }
          if(score>bestScore) { best=node.first; bestScore=score; }
       }
       if(node.depth>=3) { continue; }

@@ -77,6 +77,7 @@ function createController(kind){
 }
 function prepare(kind){
     const spare=createController(kind);
+    if(kind==='local')spare.postMessage({warmGen1:true});
     const remove=()=>reserve[kind].delete(spare);
     spare.once('exit',remove);
     spare.once('error',remove);

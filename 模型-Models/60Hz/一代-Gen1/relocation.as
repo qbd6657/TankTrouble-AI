@@ -1,3 +1,41 @@
+// Follow the branch up to its next junction. A long blind branch ties up
+// the hull for the entire return trip even if its first cell has two exits.
+function botBranchDepth(from,cell)
+{
+   var prev=from,cur=cell;
+   for(var depth=1;depth<=6;depth++)
+   {
+      var out=_root.tacticsExits(myMaze,cur.x,cur.y);
+      if(out.length<2) { return depth; }
+      if(out.length>2) { break; }
+      var dest=out[0].x==prev.x && out[0].y==prev.y ? out[1] : out[0];
+      prev=cur;
+      cur=dest;
+   }
+   return 0;
+}
+
+// Time for the opponent to cover a mouth compared with our drive back.
+// Estimate travel around intervening walls from the maze distances.
+function botSealRisk(enemy,x,y,escape)
+{
+   if(!enemy.alive || !enemy.ready || enemy.currentWeapon!="bullet") { return 0; }
+   var s=_root.SCALE,dx=x-enemy._x,dy=y-enemy._y;
+   var gap=Math.hypot(dx,dy)/s;
+   if(gap>3.2) { return 0; }
+   var turn=Math.abs(botDifference(botBearing(dx,dy),enemy._rotation))/enemy.turnSpeed;
+   var flight=Math.max(0,gap-0.42)*50/_root.BULLETSPEED;
+   var travel=0;
+   if(!botSightClear(enemy._x,enemy._y,x,y))
+   {
+      var start=_root.tacticsCell(myMaze,enemy._x,enemy._y);
+      var end=_root.tacticsCell(myMaze,x,y);
+      var hops=_root.distancesForMaze[start.x][start.y][end.x][end.y];
+      travel=Math.max(0.5,hops-1)*s/enemy.forwardSpeed;
+   }
+   return Math.max(0,Math.min(1,(escape+18-Math.max(turn,travel)-flight)/30));
+}
+
 function botRelocationCost(cell, enemy)
 {
    var s=_root.SCALE;
@@ -9,13 +47,55 @@ function botRelocationCost(cell, enemy)
    var exits=_root.tacticsExits(myMaze,cell.x,cell.y).length;
    var heading=botBearing(x-myTank._x,y-myTank._y);
    var line=_root.tacticsLine(x,y,enemy._x,enemy._y);
-   var cost=lower*0.62+botCoverCost(enemy,x,y)*0.53+botMineCost(x,y)*1.6;
+   var cost=3.2*botPocketCost(enemy,x,y)+4.8*botBlindRisk(x,y)+lower*0.62+botCoverCost(enemy,x,y)*0.53+botMineCost(x,y)*1.6;
    // An open firing angle or a junction is worth taking a longer approach.
-   if(line) { cost-=0.72; }
-   if(exits<=1 && !line) { cost+=0.68; }
+   if(line)
+   {
+      cost-=0.72;
+      var dx=enemy._x-x,dy=enemy._y-y;
+      var target=botBearing(dx,dy);
+      var theirTurn=Math.abs(botDifference(target+180,enemy._rotation))/enemy.turnSpeed;
+      var approach=Math.hypot(x-myTank._x,y-myTank._y)/myTank.forwardSpeed;
+      var ourTurn=Math.abs(botDifference(target,heading))/myTank.turnSpeed;
+      // Visibility is a liability when the rival can cover our approach
+      // before we can even traverse the mouth and turn.
+      if(enemy.ready && Math.hypot(dx,dy)<2.6*s && theirTurn<approach+ourTurn)
+      {
+         var spare=_root.settingsMaxBullets-myTank.bulletsFired;
+         var entry=Math.abs(Math.sin((target-heading)*Math.PI/180));
+         var lateral=0;
+         for(var side=-1;side<=1;side+=2)
+         {
+            var tx=x-side*dy*s*0.42/Math.hypot(dx,dy);
+            var ty=y+side*dx*s*0.42/Math.hypot(dx,dy);
+            if(botSightClear(x,y,tx,ty) && !botGridWall(tx,ty,s)) { lateral++; }
+         }
+         cost+=(spare<=1 ? 2.2 : 0.65)+(2-lateral)*0.62+0.8*(1-entry);
+      }
+   }
+   var here=_root.tacticsCell(myMaze,myTank._x,myTank._y);
+   var pressure=enemy.alive && enemy.ready && Math.hypot(enemy._x-myTank._x,enemy._y-myTank._y)<2.6*s;
+   var depth=pressure ? botBranchDepth(here,cell) : 0;
+   var contested=false;
+   if(pressure)
+   {
+      var choices=_root.tacticsExits(myMaze,here.x,here.y);
+      for(var branch=0;branch<choices.length && choices.length>=3;branch++)
+      {
+         if(botBranchDepth(here,choices[branch])) { contested=true; break; }
+      }
+   }
+   if(!pressure && exits<=1 && !line) { cost+=0.68; }
+   if(depth)
+   {
+      var risk=botSealRisk(enemy,(here.x+0.5)*s,(here.y+0.5)*s,2*depth*s/myTank.forwardSpeed);
+      // Cover can be more valuable than an extra exit in a live lane.
+      // Penalize blind branches most when the mouth can be sealed.
+      cost+=(exits==1 && !line ? 0.68 : 0)+(1.35+0.55*depth)*risk;
+   }
    cost-=Math.min(3,exits)*0.14;
-   if(botPreviousCell!=undefined && cell.x==botPreviousCell.x && cell.y==botPreviousCell.y) { cost+=0.88; }
-   if(botRejectedCell!=undefined && botTick<botRejectedUntil && cell.x==botRejectedCell.x && cell.y==botRejectedCell.y) { cost+=3.2; }
+   if(botPreviousCell!=undefined && cell.x==botPreviousCell.x && cell.y==botPreviousCell.y) { cost+=contested ? 0.36 : 0.88; }
+   if(botRejectedCell!=undefined && botTick<botRejectedUntil && cell.x==botRejectedCell.x && cell.y==botRejectedCell.y) { cost+=contested ? 1.35 : 3.2; }
    cost+=Math.abs(botDifference(heading,myTank._rotation))/270;
    return cost;
 }

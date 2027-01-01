@@ -132,6 +132,8 @@ function replayDismiss()
    var a=_root.replayArchive;
    if(a!=undefined)
    {
+      a.drag="";
+      delete a.onEnterFrame;
       Mouse.removeListener(a);
       a.removeMovieClip();
    }
@@ -284,6 +286,13 @@ function replayScrollTo(a,value)
 }
 function replayDragUpdate(a)
 {
+   // A recycled row can lose its release event. Never keep following
+   // cursor motion after the physical button has been released.
+   if(!Key.isDown(1))
+   {
+      a.drag="";
+      return;
+   }
    var delta=_root._ymouse-a.downY;
    if(a.drag=="bar")
    {
@@ -397,11 +406,22 @@ function replayShowArchive(offset)
       thumb.onRelease=thumb.onReleaseOutside=rail.onRelease=rail.onReleaseOutside=function() { _root.replayArchive.drag=""; };
       archive.onMouseWheel=function(delta)
       {
-         if(this.drag!="" || delta==0) { return; }
+         // A wheel event must never continue a pending drag or click.
+         if(this.drag!="")
+         {
+            this.drag="";
+            this.moved=true;
+            this.pressed=undefined;
+         }
+         if(delta==0 || this.panel._xmouse<16 || this.panel._xmouse>602 ||
+            this.panel._ymouse<87 || this.panel._ymouse>388) { return; }
          this.targetY=Math.max(0,Math.min(this.limit,this.targetY-38*Math.max(-5,Math.min(5,delta))));
       };
-      Mouse.addListener(archive);
    }
+   // Release anywhere, even if the original row moved under the mask.
+   // Keep the click data until the row has processed its onRelease.
+   archive.onMouseUp=function() { this.drag=""; };
+   Mouse.addListener(archive);
    archive.lastTime=getTimer();
    archive.onEnterFrame=function()
    {

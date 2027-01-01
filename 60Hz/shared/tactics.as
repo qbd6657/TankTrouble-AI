@@ -400,7 +400,9 @@ function tacticsShotRisk(tracks,tank)
       for(var tick=1;tick<track.length && tick<=horizon;tick++)
       {
          var margin=tacticsClearance(track,tick,path[tick].x,path[tick].y,cos,sin,s);
-         var danger=tacticsLimit(1.16-margin*0.67,0,1)*(1-(tick-1)*0.018);
+         // Discount distant encounters, especially grazing passes.
+         var overlap=tacticsLimit((1.52-margin)/0.84,0,1);
+         var danger=overlap*overlap*(3-2*overlap)/(1+0.025*(tick-1));
          closest=Math.max(closest,danger);
       }
       if(track.guidedKey!=undefined) { missileRisk[track.guidedKey]=Math.max(missileRisk[track.guidedKey] || 0,closest); }
@@ -418,7 +420,8 @@ function tacticsRead(tank, enemy, tracks)
    var outgoing=tacticsAim(tank,enemy._x,enemy._y);
    var aimed=incoming.pressure*tacticsLimit(1-incoming.eta/65,0,1);
    var terrain=1+Math.max(0,2-exits)*0.14;
-   var pressure=Math.min(0.85,aimed*terrain);
+   var pressure=Math.min(0.72,aimed*terrain);
+   shot=tacticsLimit(shot*(1+0.14*Math.max(0,2-exits)*(1-shot)),0,1);
    return {risk:1-(1-shot)*(1-pressure),shot:shot,stock:tacticsWeaponStock(tank),
       initiative:outgoing.pressure*tacticsLimit(1-outgoing.eta/58,0,1)};
 }
@@ -470,7 +473,10 @@ function tacticsUpdateHud()
    var winB=0;
    if(left.alive && right.alive)
    {
-      var edge=(b.risk-a.risk)*3.15+(a.stock-b.stock)*0.62+(a.initiative-b.initiative)*0.42;
+      // Current fire takes precedence over ammunition and potential aim.
+      var room=1-Math.max(a.risk,b.risk);
+      var edge=(b.risk-a.risk)*3.2+(b.shot-a.shot)*1.25+
+         room*((a.stock-b.stock)*0.55+(a.initiative-b.initiative)*0.35);
       winA=Math.round(100/(1+Math.exp(-edge)));
       winB=100-winA;
    }

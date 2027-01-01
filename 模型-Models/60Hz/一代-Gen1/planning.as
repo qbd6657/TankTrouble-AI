@@ -37,7 +37,7 @@ function botProjectedTrail(pose,limit)
    var trail=[{x:p.x,y:p.y}];
    for(var i=1;i<=(limit || 36);i++)
    {
-      _root.tacticsAdvanceProjectile(p,_root.BULLETHITCHECKINTERVALS);
+      botBallAdvance(p,_root.BULLETHITCHECKINTERVALS);
       trail.push({x:p.x,y:p.y,armed:true});
    }
    return trail;
@@ -385,7 +385,7 @@ function botCloseExchange(enemy,route,standing)
       var angle=next.angle*180/Math.PI+90;
       var error=Math.abs(botDifference(botBearing(x,y),angle));
       var gain=0;
-      var shot=false,miss=Infinity,time=0,slow=Infinity;
+      var shot=false,miss=Infinity,time=0,slow=Infinity,coverage=0;
       if(ready && error<48)
       {
          var aim=botMeasureAim(next,curve,limit,brake);
@@ -405,6 +405,7 @@ function botCloseExchange(enemy,route,standing)
          if(exits!=undefined && time<horizon && miss<0.33)
          {
             var pair=botPair(next,exits,horizon,slots);
+            coverage=pair.coverage;
             gain=pair.value+0.35*pair.next;
             // Fire before completing a perfect turn when both the current
             // path and braking path are covered and the rival can fire first.
@@ -423,6 +424,15 @@ function botCloseExchange(enemy,route,standing)
       if(!shot && ready && gap<0.72 && error<32 && Math.abs(facing)<30 &&
          miss<0.10 && slow<0.12 && time<=10 && (botLastShot<=0 || botTick-botLastShot>=2) &&
          botDirectRayClear(next,vx,vy,time,{checked:0,wall:Infinity})) { shot=true; }
+      // A fast intercept on just one throttle is fragile. Keep turning
+      // toward the stopped target while we still have the initiative.
+      var cross=Math.abs(x*next.sin-y*next.cos)/s;
+      var grace=Math.max(0,Math.abs(facing)-10)/enemy.turnSpeed;
+      if(shot && exits && !stable && gap<1.25 && time>6 && grace>2 &&
+         cross>0.15 && coverage<0.38 && Math.abs(error)<32 && botRunTicks<10)
+      {
+         shot=false;
+      }
       if(!same && !shot && (!stable && gap>1.12 && (!leadTurn || error>32) || botDecision=="evade" && original<1.5)) { continue; }
       // When turning in place would lose the race, keep the escape throttle
       // and require only the immediate part of the new arc to stay clear.
@@ -439,6 +449,7 @@ function botCloseExchange(enemy,route,standing)
       {
          var penalty=flexible ? 55*miss+47*slow : 90*miss+12*slow;
          score=100+3*gain-penalty-time*0.1+(same ? 0.7 : 0);
+         if(gap<1.25 && !stable && exits) { score+=8*coverage-19*cross; }
       }
 
       if(score<=high) { continue; }
@@ -488,7 +499,7 @@ function botWatchRays()
                block={left:p.x,right:p.x,top:p.y,bottom:p.y};
                blocks.push(block);
             }
-            _root.tacticsAdvanceProjectile(p,steps);
+            botBallAdvance(p,steps);
             block.left=Math.min(block.left,p.x); block.right=Math.max(block.right,p.x);
             block.top=Math.min(block.top,p.y); block.bottom=Math.max(block.bottom,p.y);
             points.push({x:p.x,y:p.y,vx:p.vx,vy:p.vy,armed:true});
@@ -580,9 +591,14 @@ function botLaneExposure(here,enemy,commands,start)
    // Check exposure on the far side of a corner, even with ammunition.
    var corner=gap<1.8 && enemy.bulletsFired>=2 && !botSightClear(here.x,here.y,enemy._x,enemy._y);
    var opening=0;
-   if(!corner && !headOn && !covered && myTank.bulletsFired<_root.settingsMaxBullets-1) { return 0; }
+   // A possible future gun turn is less certain than a projectile in flight.
+   // Do not charge every route for the same starting pose or for a distant
+   // opponent behind cover. Sample the next short exchange only.
+   var duel=_root.sameFrame && enemy.currentWeapon=="bullet" && gap<1.65 &&
+      (covered || headOn || gap<1.25) && botSightClear(here.x,here.y,enemy._x,enemy._y);
+   if(!duel && !corner && !headOn && !covered && myTank.bulletsFired<_root.settingsMaxBullets-1) { return 0; }
    var radius=headOn || closing || covered ? 1.45 : (myTank.bulletsFired>=_root.settingsMaxBullets ? 1 : 0.85);
-   if(gap>radius+(commands.length-start)*myTank.forwardSpeed/s+(headOn || closing ? 0.4 : 0)) { return 0; }
+   if(!duel && gap>radius+(commands.length-start)*myTank.forwardSpeed/s+(headOn || closing ? 0.4 : 0)) { return 0; }
    var limit=Math.min(radius,gap),closest=limit,pose=here;
    var horizon=Math.min(12,commands.length-start);
    var moving=closing ? botEnemyPaceTrack(enemy,horizon,1) : undefined;
@@ -590,6 +606,10 @@ function botLaneExposure(here,enemy,commands,start)
    {
       var c=commands[i];
       pose=botDrivePose(pose,c.move,c.turn);
+      if(duel && i-start<14 && ((i-start)%5==3 || i==commands.length-1))
+      {
+         opening=Math.max(opening,0.55*botDuelExposure(pose,enemy,i-start+1));
+      }
       var ahead=headOn ? Math.min(12,i-start+1) : 0;
       x=pose.x-enemy._x-ahead*botEnemyVX;
       y=pose.y-enemy._y-ahead*botEnemyVY;
@@ -613,9 +633,62 @@ function botLaneExposure(here,enemy,commands,start)
    return limit-closest+opening;
 }
 
+// Account for the gun at the end of an escape, and for routes that
+// surrender a junction to a loaded opponent. Preserve hard ray checks.
+function botExitRisk(here,p,enemy,t)
+{
+   if(!enemy.alive || !enemy.ready || enemy.currentWeapon!="bullet") { return 0; }
+   var s=_root.SCALE,dx=enemy._x-p.x,dy=enemy._y-p.y;
+   var gap=Math.hypot(dx,dy)/s;
+   if(gap>3.2) { return 0; }
+   var a=_root.tacticsCell(myMaze,here.x,here.y),b=_root.tacticsCell(myMaze,p.x,p.y);
+   var risk=0;
+   if((a.x!=b.x || a.y!=b.y) && myTank.bulletsFired>=_root.settingsMaxBullets-1)
+   {
+      var count=_root.tacticsExits(myMaze,b.x,b.y).length;
+      // Include a junction crossed mid-route, even when both ends
+      // are corridors. The mouth is the last chance to change lanes.
+      var mouth=a;
+      if(Math.abs(a.x-b.x)+Math.abs(a.y-b.y)==2)
+      {
+         var links=_root.tacticsExits(myMaze,a.x,a.y);
+         for(var i=0;i<links.length;i++)
+         {
+            var mid=links[i];
+            if(Math.abs(mid.x-b.x)+Math.abs(mid.y-b.y)==1 &&
+               _root.tacticsExits(myMaze,mid.x,mid.y).length>2 &&
+               botSightClear((mid.x+0.5)*s,(mid.y+0.5)*s,(b.x+0.5)*s,(b.y+0.5)*s))
+            {
+               mouth=mid;
+               break;
+            }
+         }
+      }
+      if(count<=2 && _root.tacticsExits(myMaze,mouth.x,mouth.y).length>count)
+      {
+         var x=(mouth.x+0.5)*s,y=(mouth.y+0.5)*s;
+         risk=(count==1 ? 55 : 32)*botSealRisk(enemy,x,y,t+Math.hypot(x-p.x,y-p.y)/myTank.backUpSpeed);
+      }
+   }
+   if(gap<1.9 && myTank.ready && myTank.bulletsFired>=_root.settingsMaxBullets-1 && botSightClear(p.x,p.y,enemy._x,enemy._y))
+   {
+      var aim=Math.abs(botDifference(botBearing(dx,dy),p.angle*180/Math.PI+90));
+      var rival=Math.max(0,Math.abs(botDifference(botBearing(-dx,-dy),enemy._rotation))-t*enemy.turnSpeed);
+      // Keep the front toward an active firing lane even on an
+      // outbound arc. A distant, unaligned gun can be ignored.
+      if(gap<Math.hypot(enemy._x-here.x,enemy._y-here.y)/s || rival<15)
+      {
+         risk+=Math.min(28,Math.max(0,aim-rival-8)*0.56);
+      }
+   }
+   return risk;
+}
+
 function botLaneSearch(here,deadline,until,route,enemy,standing)
 {
-   var best,score=Infinity;
+   var best,score=Infinity,blind=false;
+   // In immediate crossfire, prioritize the existing live-ray solver.
+   var positional=enemy.alive && enemy.ready && !botLaneHit(botRays,here,1,18,1.32);
    // Test straight exits first. In a corridor drive to the opening before
    // turning. In open ground either a short arc or a pivot can be faster.
    var options=[0,6,12,21,30,39,51,63];
@@ -634,11 +707,13 @@ function botLaneSearch(here,deadline,until,route,enemy,standing)
             prefix.push(drive);
          }
          if(prefix.length<lead) { continue; }
-         for(var a=0;a<(lead ? 4 : 13);a++)
+         for(var a=0;a<(lead ? 4 : (blind ? 17 : 13));a++)
          {
             var steer=a%2==0 ? 1 : -1;
             var rotating=a<2 ? 10 : (a<4 ? 21 : (a<6 ? 7 : (a<8 ? 14 : 0)));
             if(a>=9) { rotating=a<11 ? 18 : 22; }
+            // Shallow steering can pass between two slow return tracks.
+            if(a>=13) { rotating=a<15 ? 2 : 4; }
             var arc=a>=4;
             var p=pose,commands=prefix.slice();
             var turn={move:arc ? m : 0,turn:steer,fire:false};
@@ -658,11 +733,17 @@ function botLaneSearch(here,deadline,until,route,enemy,standing)
                   if(route.fire && (route.move!=commands[0].move || route.turn!=commands[0].turn)) { value+=6; }
                }
                if(value>=score) { break; }
-               if(botLaneHit(botRays,p,t+1,until,1.85)) { continue; }
+               // For a shallow alternative to a closing branch use the normal
+               // lane validation margin, but require it for another 40 ticks.
+               if(botLaneHit(botRays,p,t+1,until+(a>=13 ? 40 : 0),a>=13 ? 1.55 : 1.85)) { continue; }
                if(botGuardCrates(enemy,commands[0],standing,true)!=commands[0]) { break; }
-               value+=90*botLaneExposure(here,enemy,commands,0)+botExitPenalty(p);
+               var trap=botBlindRisk(p.x,p.y);
+               if(trap>0 && botLaneHit(botRays,p,until+1,Math.max(until+90,240),1.55)) { trap*=1.5; }
+               value+=80*trap+24*botPocketCost(enemy,p.x,p.y);
+               value+=90*Math.max(botLaneExposure(here,enemy,commands,0),botClosingRisk(here,enemy,commands,0))+botExitPenalty(p)+(positional ? botExitRisk(here,p,enemy,t) : 0);
                if(value>=score) { break; }
                score=value;
+               blind=trap>0;
                best=commands.slice();
                break;
             }
@@ -969,8 +1050,20 @@ function botLaneOrder(enemy,order,standing)
    }
    // Reconsider a committed exit if the opponent closes the gap.
    // Only replace it with another route checked against the remaining field.
-   if(plan && plan.chase && !plan.narrow && botLaneExposure(here,enemy,plan.commands,plan.index)>0.18 &&
-      (plan.review==undefined || botTick>=plan.review))
+   var evaluate=plan && plan.chase && !plan.narrow && (plan.review==undefined || botTick>=plan.review);
+   var currentRisk=evaluate ? botLaneExposure(here,enemy,plan.commands,plan.index) : 0;
+   var pressure=plan && plan.chase ? botClosingRisk(here,enemy,plan.commands,plan.index) : 0;
+   if(pressure>0.18 && (!plan.recheck || botTick>=plan.recheck))
+   {
+      plan.recheck=botTick+3;
+      var replacement=botSeparate(here,enemy,standing,Math.max(45,plan.until-botTick));
+      if(replacement)
+      {
+         plan.commands=replacement;plan.index=0;plan.narrow=false;plan.review=botTick+5;
+         currentRisk=0;
+      }
+   }
+   if(currentRisk>0.18)
    {
       plan.review=botTick+5;
       var horizon=Math.max(45,plan.until-botTick);
@@ -985,7 +1078,8 @@ function botLaneOrder(enemy,order,standing)
             plan.until=botTick+alt.length+8;
          }
       }
-      if(safer && botLaneExposure(here,enemy,safer,0)<0.10)
+      var risk=safer ? botLaneExposure(here,enemy,safer,0) : Infinity;
+      if(safer && (risk<0.10 || risk+0.16<currentRisk && risk<0.72*currentRisk))
       {
          plan.commands=safer;
          plan.index=0;
@@ -1020,6 +1114,20 @@ function botLaneOrder(enemy,order,standing)
    {
       var through=Math.max(90,chase+30);
       var exitPlan=botLaneSearch(here,chase,through,route,enemy,standing);
+      // Avoid committing to a bottleneck when the projectile only
+      // catches a moving vehicle and braking clears the entire horizon.
+      if(exitPlan && chase>24 && enemy.ready && enemy.alive && !botLaneHit(botRays,here,1,18,1.32))
+      {
+         var stopPose=here;
+         for(var e=0;e<exitPlan.length;e++) { stopPose=botDrivePose(stopPose,exitPlan[e].move,exitPlan[e].turn); }
+         var pause={move:0,turn:0,fire:false};
+         if(botExitRisk(here,stopPose,enemy,exitPlan.length)>12 &&
+            botLaneCheck(here,[pause,pause,pause],0,through) && botSafety(botTracks,0,0,0,36)>1.6)
+         {
+            botDecision="brake";
+            return {action:pause,fire:false};
+         }
+      }
       // A distant return is conditional on continuing the current move.
       // Brake and reassess instead of charging into a ready opponent.
       if(exitPlan && chase>36 && exitPlan[0].move==1 && enemy.alive && enemy.ready &&
@@ -1131,6 +1239,28 @@ function botLaneOrder(enemy,order,standing)
       plan.commands[plan.index]=route;
       if(!botLaneCheck(here,plan.commands,plan.index,Math.max(45,plan.until-botTick))) { plan.commands[plan.index]=first; }
    }
+   // Steer toward the threat during a retreat only when the full
+   // remaining course still clears walls, crates and live projectiles.
+   if(plan.chase && !plan.narrow && enemy.alive && enemy.ready && myTank.ready &&
+      myTank.currentWeapon=="bullet" && enemy.currentWeapon=="bullet" &&
+      Math.hypot(enemy._x-here.x,enemy._y-here.y)<1.7*_root.SCALE &&
+      botSightClear(here.x,here.y,enemy._x,enemy._y))
+   {
+      var yaw=botDifference(botBearing(enemy._x-here.x,enemy._y-here.y),myTank._rotation);
+      var old=plan.commands[plan.index];
+      var steer=Math.abs(yaw)<myTank.turnSpeed*0.5 ? 0 : yaw>0 ? 1 : -1;
+      var approaching=(here.x-enemy._x)*botEnemyVX+(here.y-enemy._y)*botEnemyVY;
+      var threat=Math.abs(botDifference(botBearing(here.x-enemy._x,here.y-enemy._y),enemy._rotation));
+      var exposed=old.move>0 && threat<15 && old.turn*steer<0 && myTank.bulletsFired>=_root.settingsMaxBullets-1;
+      if((old.move<0 && (approaching>0 || threat<20) || exposed) && steer!=old.turn &&
+         Math.abs(yaw)<60 && Math.abs(yaw)>myTank.turnSpeed)
+      {
+         var arc={move:old.move,turn:steer,fire:false};
+         plan.commands[plan.index]=arc;
+         if(!botLaneCheck(here,plan.commands,plan.index,Math.max(45,plan.until-botTick)) ||
+            botGuardCrates(enemy,arc,standing,true)!=arc) { plan.commands[plan.index]=old; }
+      }
+   }
    var aim=plan.preempt ? undefined : botLaneFire(enemy,order,plan,standing);
    var action=plan.commands[plan.index++];
    plan.tick=botTick;
@@ -1170,6 +1300,11 @@ function botLaneFire(enemy,order,plan,standing)
       if(miss>radius*radius*s*s || !order.fire && botLastShot>0 && botTick-botLastShot<(time<=10 ? 3 : 7)) { continue; }
       if(time>12 && myTank.bulletsFired>=3 && botTick-botLastShot<14) { continue; }
       var score=-miss/(s*s)+(i==0 ? 0.001 : 0);
+      if(time>12 && myTank.bulletsFired>=2)
+      {
+         var brake=botMeasureAim(next,botEnemyPaceTrack(enemy,limit+2,0.15),limit);
+         score-=0.4*Math.min(0.06,brake.miss/(s*s));
+      }
       if(score<=high) { continue; }
       var aim={move:cmd.move,turn:turn,fire:true,direct:true,impact:time};
       if(!botDirectRayClear(next,vx,vy,time,{checked:0,wall:Infinity}) ||
@@ -1335,12 +1470,27 @@ function botPursued(here,route,time)
 function botBendMargin(p,t,padded)
 {
    var s=_root.SCALE,margin=1.6;
-   for(var j=0;j<botRays.length;j++)
+   // Beam nodes query the same projectile frame repeatedly. Index the
+   // immutable points once per trajectory set, keeping exact hull tests.
+   if(!botMarginFrames || botMarginFrames.rays!=botRays)
+   { botMarginFrames={rays:botRays,frames:[]}; }
+   var points=botMarginFrames.frames[t];
+   if(!points)
    {
-      var r=botRays[j],at=r.offset+t;
-      if(at<r.start || at>r.end) { continue; }
-      var q=r.points[at],x=(q.x-p.x)/s,y=(q.y-p.y)/s;
-      if(Math.abs(x)>0.55 || Math.abs(y)>0.55) { continue; }
+      points=[];
+      for(var k=0;k<botRays.length;k++)
+      {
+         var r=botRays[k],at=r.offset+t;
+         if(at>=r.start && at<=r.end) { points.push(r.points[at]); }
+      }
+      botMarginFrames.frames[t]=points;
+   }
+   for(var j=0;j<points.length;j++)
+   {
+      var q=points[j],x=(q.x-p.x)/s;
+      if(Math.abs(x)>0.55) { continue; }
+      var y=(q.y-p.y)/s;
+      if(Math.abs(y)>0.55) { continue; }
       var u=x*p.cos+y*p.sin,v=Math.abs(y*p.cos-x*p.sin);
       margin=Math.min(margin,Math.max(Math.abs(u)/(padded ? 0.245 : 0.24),v/(padded ? 0.19 : 0.18)));
       if(u>0) { margin=Math.min(margin,Math.max(u/0.31,v/(padded ? 0.065 : 0.045))); }
@@ -1551,6 +1701,67 @@ function botReserveShot(enemy,cmd)
       Math.abs(botDifference(myTank._rotation+cmd.turn*myTank.turnSpeed,botPreviousHeading))<9 &&
       botStillTicks<5 && (botTick-botLastShot<=4 || !finish);
    if(finish && !duplicate) { return true; }
+   if(_root.sameFrame && !duplicate && cmd.direct && cmd.impact<=32 &&
+      Math.hypot(enemy._x-next.x,enemy._y-next.y)<1.35*_root.SCALE &&
+      myTank.currentWeapon=="bullet" && botSlotDelay()<=8 && botWindowConfirmed(enemy,next,28)>0)
+   { return true; }
+   // Both tanks would be empty. Do not concede the next firing
+   // window on a speculative last shot with a long recovery.
+   if(_root.sameFrame && !duplicate && !enemy.ready && enemy.currentWeapon=="bullet" &&
+      myTank.bulletsFired==_root.settingsMaxBullets-1 && botEmptyWindow(enemy)>60 &&
+      Math.hypot(enemy._x-next.x,enemy._y-next.y)>_root.SCALE)
+   {
+      var recover=Infinity;
+      for(var i=0;i<botRays.length;i++)
+      {
+         var r=botRays[i];
+         if(r.own) { recover=Math.min(recover,r.end-r.offset); }
+      }
+      if(recover<Infinity && recover>botEmptyWindow(enemy) && recover>100)
+      {
+         var eta=Math.min(54,Math.ceil((Math.hypot(enemy._x-next.x,enemy._y-next.y)/_root.SCALE+0.3)*50/_root.BULLETSPEED));
+         var options=botOpenExits(enemy,eta);
+         if(options && botPair(next,options,eta,1).coverage<0.65) { return false; }
+      }
+   }
+   // Compare time to recover ammunition with the time the other tank
+   // needs to face us. Evaluate the actual intercept, including turns.
+   if(!duplicate && enemy.ready && enemy.currentWeapon=="bullet" && myTank.bulletsFired==_root.settingsMaxBullets-1)
+   {
+      var available=Infinity;
+      for(var z=0;z<botRays.length;z++)
+      {
+         var live=botRays[z];
+         if(live.own) { available=Math.min(available,live.end-live.offset); }
+      }
+      var spread=Math.hypot(enemy._x-next.x,enemy._y-next.y)/_root.SCALE;
+      var threat=Math.abs(botDifference(botBearing(next.x-enemy._x,next.y-enemy._y),enemy._rotation));
+      var window=Math.max(0,threat-12)/enemy.turnSpeed+Math.max(0,spread-0.42)*50/_root.BULLETSPEED;
+      if(available<Infinity && available>window+25 && spread<2.4 && (threat>30 || threat>12 && spread>1.05))
+      {
+         var span=Math.min(54,Math.ceil((spread+0.3)*50/_root.BULLETSPEED));
+         var outs=botOpenExits(enemy,span);
+         if(outs && botPair(next,outs,span,1).coverage<(threat>90 && available>window+90 ? 0.8 : 0.64)) { return false; }
+      }
+   }
+   // A loaded opponent about to fire warrants a last-slot reply if both
+   // braking and continuing are covered and the line is unobstructed.
+   if(!duplicate && cmd.direct && enemy.ready && enemy.currentWeapon=="bullet" &&
+      cmd.impact<=24 && myTank.bulletsFired==_root.settingsMaxBullets-1 &&
+      botLastShot>0 && botTick-botLastShot>10 && botStillTicks<5)
+   {
+      var dx=enemy._x-next.x,dy=enemy._y-next.y;
+      if(Math.hypot(dx,dy)<1.5*_root.SCALE && dx*next.cos+dy*next.sin>0 &&
+         Math.abs(dx*next.sin-dy*next.cos)<0.105*_root.SCALE &&
+         Math.abs(botDifference(botBearing(-dx,-dy),enemy._rotation))<20 &&
+         botSightClear(next.x,next.y,enemy._x,enemy._y))
+      {
+         var track=botEnemyPaceTrack(enemy,30,1);
+         var test=botMeasureAim(next,track,27,botEnemyPaceTrack(enemy,30,0.25));
+         if(Math.max(test.miss,test.slow)<0.015*_root.SCALE*_root.SCALE &&
+            botDirectRayClear(next,test.vx,test.vy,test.time,{checked:0,wall:Infinity})) { return true; }
+      }
+   }
    var s=_root.SCALE,x=enemy._x-next.x,y=enemy._y-next.y;
    var gap=Math.hypot(x,y)/s,along=(x*next.cos+y*next.sin)/s;
    var flight=Math.max(1,(along-4.5/16)*50/_root.BULLETSPEED);
@@ -1738,9 +1949,22 @@ function botBrakeArc(here,enemy,standing)
 function botFieldSearch(here,route,enemy,standing,spacing,rescue)
 {
    var s=_root.SCALE;
-   var crowded=botRays.length>=7 || rescue;
+   // Convert the two bank shots into room to leave. Re-evaluate the
+   // opponent's retreat every search and stop rewarding progress at the bend.
+   var leg=botCornerStart;
+   var breakout=leg && leg.first!=undefined && myTank.bulletsFired>=2 && !rescue &&
+      enemy.alive && botTick<100 && ((here.x-leg.x)*leg.fx+(here.y-leg.y)*leg.fy)<0.84*_root.SCALE &&
+      ((enemy._x-leg.x)*leg.ux+(enemy._y-leg.y)*leg.uy)>1.12*_root.SCALE;
+   var crowded=botRays.length>=7 || rescue || !enemy.alive || botCornerStart && botTick<110 && botRays.length>=3;
    var guardFlank=enemy.ready && enemy.bulletsFired>=2 && myTank.ready && myTank.currentWeapon=="bullet" &&
       Math.hypot(enemy._x-here.x,enemy._y-here.y)<1.65*s && enemy.currentWeapon=="bullet" && (botRays.length<=5 || !botSightClear(here.x,here.y,enemy._x,enemy._y));
+   // Reserve a lateral escape before an aimed enemy shot cuts the lane.
+   var pinned=enemy.ready && enemy.currentWeapon=="bullet" && myTank.currentWeapon=="bullet" &&
+      !myTank.ready &&
+      Math.hypot(here.x-enemy._x,here.y-enemy._y)<1.8*s &&
+      Math.abs(botDifference(botBearing(here.x-enemy._x,here.y-enemy._y),enemy._rotation))<32;
+   var muzzle=(enemy._rotation-90)*Math.PI/180;
+   var ux=Math.cos(muzzle),uy=Math.sin(muzzle);
    var defend=enemy.ready && myTank.currentWeapon=="bullet" &&
       !myTank.ready && Math.hypot(enemy._x-here.x,enemy._y-here.y)<2.2*s &&
       botSightClear(here.x,here.y,enemy._x,enemy._y);
@@ -1760,6 +1984,15 @@ function botFieldSearch(here,route,enemy,standing,spacing,rescue)
    // test more projectiles per pose and should not also widen the beam.
    var width=rescue ? 14 : (crowded ? 32 : 20);
    if(!rescue && guardFlank && botTips.length) { width=10; }
+   var replyAim=_root.sameFrame && enemy.alive && myTank.ready && myTank.currentWeapon=="bullet" &&
+      enemy.currentWeapon=="bullet" && Math.hypot(here.x-enemy._x,here.y-enemy._y)<2.7*s;
+   var replyTrack=replyAim ? botEnemyTrack(enemy,70) : undefined;
+   if(_root.sameFrame && crowded && botTips.length) { width=Math.min(width,16); }
+   // Short-range replies cannot afford a late steering tick. Keep the
+   // whole clearance horizon, but limit the number of parallel turns.
+   var contactRace=_root.sameFrame && replyAim && enemy.ready && !rescue &&
+      botTick-botLastShot<=8 && botSightClear(here.x,here.y,enemy._x,enemy._y) && Math.hypot(enemy._x-here.x,enemy._y-here.y)<1.48*s;
+   if(contactRace) { width=Math.min(width,8); }
    var nodes=[{p:here,low:1.6,total:0}],best;
    for(var base=0;base<(crowded ? 68 : 40);base+=stride)
    {
@@ -1788,7 +2021,28 @@ function botFieldSearch(here,route,enemy,standing,spacing,rescue)
                if(!base && botGuardCrates(enemy,cmd,standing,true)!=cmd) { continue; }
                var end=base+stride;
                var future=Math.min(botBendMargin(p,end+5,true),botBendMargin(p,end+10,true));
+               // A delayed first input shifts the whole crossing. Compare
+               // clearance for both arrival times while recovering.
+               if(botMissedDrive && end<=12 && _root.sameFrame)
+               { future=Math.min(future,botFieldRoom(p,end+2)); }
                var score=low+0.18*future+0.12*total/end-edgeWeight*botEdgeCost(p);
+               // Reward turning toward a viable counter while the path
+               // still clears every observed round. Keep room to leave.
+               if(breakout && low>1.08 && future>1.1)
+               {
+                  var advance=((p.x-here.x)*leg.fx+(p.y-here.y)*leg.fy)/s;
+                  var remaining=0.95-((here.x-leg.x)*leg.fx+(here.y-leg.y)*leg.fy)/s;
+                  score+=0.62*Math.min(remaining,advance);
+               }
+               if(replyAim && end%4==0 && low>1.08)
+               {
+                  var aim=replyTrack[end],rx=aim.x-p.x,ry=aim.y-p.y;
+                  var range=Math.max(0.01,Math.sqrt(rx*rx+ry*ry));
+                  var facing=(rx*p.cos+ry*p.sin)/range;
+                  var gain=0.16*facing+0.15*Math.max(0,(facing-0.92)/0.08);
+                  if(end%12==0 && facing>0.9 && botSightClear(p.x,p.y,aim.x,aim.y)) { gain+=0.12; }
+                  score+=gain;
+               }
                if(rescue && end%8==0)
                {
                   var risk=botLaneHit(botRays,p,end+2,end+22,1.25);
@@ -1807,6 +2061,20 @@ function botFieldSearch(here,route,enemy,standing,spacing,rescue)
                      var target=chaseTrack[end];
                      var gap=Math.hypot(p.x-target.x,p.y-target.y)/s;
                      score+=0.85*Math.min(1.65,gap)-1.35*Math.max(0,0.85-gap);
+                     // Reversing is slower than a pursuit. With no reply,
+                     // avoid a route that loses range with the gun still on us.
+                     if(enemy.bulletsFired==0 && end<=32 && gap<1.45)
+                     {
+                        var lead=botBearing(p.x-target.x,p.y-target.y);
+                        var aimTime=Math.abs(botDifference(lead,enemy._rotation))/enemy.turnSpeed;
+                        var exposed=botSightClear(p.x,p.y,target.x,target.y);
+                        if(!exposed) { score+=0.85; }
+                        else if(aimTime<end+4)
+                        {
+                           score-=Math.max(0,1.45-gap)*1.6+0.55*Math.max(0,1-aimTime/(end+4));
+                           if(m<0 && gap<1.1) { score-=0.24; }
+                        }
+                     }
                      if(m==1) { score+=0.04; }
                      if(base && prev.cmd.turn*d<0) { score-=0.045; }
                   }
@@ -1825,6 +2093,26 @@ function botFieldSearch(here,route,enemy,standing,spacing,rescue)
                      score-=Math.min(1,(error-22)/85)*(exposed ? 1.35+1.8*risk : 0.32);
                   }
                }
+               if(contactRace && end<=32)
+               {
+                  var rangeNow=Math.hypot(enemy._x-p.x,enemy._y-p.y)/s;
+                  var loss=(Math.hypot(enemy._x-here.x,enemy._y-here.y)/s-rangeNow);
+                  if(loss>0 && rangeNow<1.1 && botSightClear(p.x,p.y,enemy._x,enemy._y))
+                  {
+                     var turnCost=Math.abs(botDifference(botBearing(enemy._x-p.x,enemy._y-p.y),p.angle*180/Math.PI+90));
+                     score-=Math.min(1.3,loss*3)*Math.min(1,turnCost/40);
+                  }
+               }
+               if(pinned && end<=32)
+               {
+                  var px=(p.x-enemy._x)/s,py=(p.y-enemy._y)/s;
+                  var lateral=Math.abs(px*uy-py*ux),ahead=px*ux+py*uy;
+                  if(ahead>0 && ahead<1.75 && lateral<0.42 && botSightClear(p.x,p.y,enemy._x,enemy._y))
+                  {
+                     var risk=(0.42-lateral)*(1.9-ahead);
+                     score-=risk*4.2;
+                  }
+               }
                if(defend && end<=32)
                {
                   var ax=(p.x-enemy._x)/s,ay=(p.y-enemy._y)/s;
@@ -1837,11 +2125,23 @@ function botFieldSearch(here,route,enemy,standing,spacing,rescue)
                }
                if(!base && m==route.move && d==route.turn) { score+=0.03; }
                if(base && prev.cmd.move*m<0) { score-=0.04; }
-               if(end>=32 && crowded && end%16==0)
+               if(end>=32 && (crowded || myTank.bulletsFired>=3) && end%16==0)
                {
                   var cell=_root.tacticsCell(myMaze,p.x,p.y);
                   var exits=_root.tacticsExits(myMaze,cell.x,cell.y);
                   if(exits.length<2 && botLaneHit(botRays,p,end+1,end+36,1.5)) { score-=0.28; }
+                  if(enemy.alive && myTank.bulletsFired>=3 && exits.length<=2 && enemy.ready)
+                  {
+                     if(exits.length<2) { score-=0.42; }
+                     else if(botBranchDepth(cell,exits[0]) || botBranchDepth(cell,exits[1])) { score-=0.17; }
+                  }
+               }
+               if(end>=16 && end%8==0)
+               {
+                  score-=0.85*botBlindRisk(p.x,p.y);
+                  // At contact distance, clearance and gun bearing dominate.
+                  if(!guardFlank && !denseDuel && Math.hypot(enemy._x-here.x,enemy._y-here.y)>1.1*s)
+                  { score-=0.42*botPocketCost(enemy,p.x,p.y); }
                }
                if(end>=40 && !botLaneHit(botRays,p,end+1,85,1.35)) { score+=0.18; }
                pool.push({p:p,low:low,total:total,score:score,cmd:cmd,prev:prev,count:stride});
@@ -1933,7 +2233,23 @@ function botPeel(here,enemy,route,standing)
 
 function botFieldGuard(enemy,route,standing)
 {
-   if(!enemy.alive || myTank.remoteControlling ||
+   // The destruction of the other tank removes its future shots, not
+   // the projectiles already travelling. Keep a safe evasion through the
+   // transition, dropping any old trigger and rechecking each step.
+   if(!enemy.alive && _root.sameFrame && botFieldPlan && !myTank.remoteControlling &&
+      botRays.length && botRays.length==botWideTracks.length && !botTips.length)
+   {
+      var tail=botFieldPlan,pose=botCurrentPose();
+      botReconnectPath(pose,tail,enemy,standing);
+      if(tail.tick==botTick-1 && tail.path.length && botBreakClear(pose,tail.path) &&
+         botGuardCrates(enemy,tail.path[0],standing,true)==tail.path[0])
+      {
+         tail.tick=botTick;
+         var step=tail.path.shift();
+         return {move:step.move,turn:step.turn,fire:false};
+      }
+   }
+   if((!enemy.alive && (!_root.sameFrame || botZones.length)) || myTank.remoteControlling ||
       enemy.currentWeapon!="bullet" || botRays.length<3 || botRays.length!=botWideTracks.length ||
       botLane && botLane.preempt)
    {
@@ -1957,6 +2273,7 @@ function botFieldGuard(enemy,route,standing)
       }
    }
    var plan=botFieldPlan,p=here;
+   botReconnectPath(here,plan,enemy,standing);
    // Estimate when each player next has a free slot. The two counts
    // can be equal even when one tank can fire much earlier. Recompute
    // on each observation because a hit can remove a projectile early.
@@ -2005,7 +2322,21 @@ function botFieldGuard(enemy,route,standing)
          _root.tacticsLine(here.x,here.y,enemy._x,enemy._y);
       if(spacing && plan && !plan.spacing) { plan=undefined; botFieldRetry=0; }
    }
-   if(plan && plan.tick==botTick-1 && plan.path.length && plan.life>0)
+   // Refresh on a new enemy launch or a change of control at the lip.
+   // Keep a valid tail as fallback if the fresh search fails.
+   var leg=botCornerStart,review=false;
+   if(leg && leg.first!=undefined && botTick<100 && enemy.alive && myTank.bulletsFired>=2 &&
+      ((here.x-leg.x)*leg.fx+(here.y-leg.y)*leg.fy)<0.84*_root.SCALE)
+   {
+      var open=((enemy._x-leg.x)*leg.ux+(enemy._y-leg.y)*leg.uy)>1.12*_root.SCALE;
+      review=leg.open!=open || leg.rounds!=enemy.bulletsFired;
+      leg.open=open;leg.rounds=enemy.bulletsFired;
+      if(review) { botFieldRetry=0; if(plan) { plan.life=0; } }
+   }
+   // Life is a review interval. A still-valid tail can bridge a failed
+   // search. Recheck it again on the next observation, including new shots.
+   var fallback;
+   if(plan && plan.tick==botTick-1 && plan.path.length)
    {
       for(var i=0;i<plan.path.length;i++)
       {
@@ -2015,9 +2346,22 @@ function botFieldGuard(enemy,route,standing)
       }
       if(i==plan.path.length && botGuardCrates(enemy,plan.path[0],standing,true)==plan.path[0])
       {
-         plan.tick=botTick;
-         plan.life--;
-         return plan.path.shift();
+         if(plan.life>0)
+         {
+            plan.tick=botTick;
+            plan.life--;
+            return plan.path.shift();
+         }
+         // An expired plan must not displace a fresh lane or trade away
+         // the final steering room beside a loaded, visible opponent.
+         if(plan.path.length>=6 && !spacing && !route.fire && !botLane &&
+            (!enemy.ready || Math.hypot(here.x-enemy._x,here.y-enemy._y)>1.2*_root.SCALE ||
+               !botSightClear(here.x,here.y,enemy._x,enemy._y)) &&
+            !botLaneHit(botRays,p,plan.path.length+1,plan.path.length+10,1.15) &&
+            botLaneHit(botRays,here,1,plan.path.length+8,1.55))
+         {
+            fallback=plan;
+         }
       }
    }
    botFieldPlan=undefined;
@@ -2027,7 +2371,7 @@ function botFieldGuard(enemy,route,standing)
    var saturated=!route.fire && !botLane && standing>1.5 && Math.hypot(here.x-enemy._x,here.y-enemy._y)>1.7*_root.SCALE &&
       !enemy.ready && enemy.bulletsFired>=_root.settingsMaxBullets &&
       botRays.length>=_root.settingsMaxBullets+3;
-   var look=saturated ? 48 : 28;
+   var look=!enemy.alive ? 56 : (saturated ? 48 : 28);
    var threats=0,old=false,closeCount=0;
    for(var j=0;j<botRays.length;j++)
    {
@@ -2049,13 +2393,20 @@ function botFieldGuard(enemy,route,standing)
       if(!next.blocked) { p=next; }
       if(botFieldRoom(p,t)<1.1) { break; }
    }
-   if(t>look && !spacing && !(!old && myTank.bulletsFired>0 && enemy.bulletsFired>=2 && closeCount>=3 && botRays.length<7 && botDecision=="evade" && botLaneHit(botRays,here,1,36,1.4))) { return; }
-   if(!spacing && !botLaneHit(botRays,here,1,60,1.65))
+   if(t>look && !spacing && !review && !(!old && myTank.bulletsFired>0 && enemy.bulletsFired>=2 && closeCount>=3 && botRays.length<7 && botDecision=="evade" && botLaneHit(botRays,here,1,36,1.4))) { return; }
+   if(!review && !spacing && !botLaneHit(botRays,here,1,60,1.65))
    {
       return {move:0,turn:0,fire:false};
    }
    botFieldRetry=botTick+4;
    var path=botFieldSearch(here,route,enemy,standing,spacing);
+   if(!path && fallback)
+   {
+      botFieldPlan=fallback;
+      fallback.tick=botTick;
+      fallback.life=Math.min(3,fallback.path.length-1);
+      return fallback.path.shift();
+   }
    if(!path) { return; }
    botFieldPlan={tick:botTick,path:path,life:spacing && !myTank.ready ? 9 : 18,spacing:spacing};
    return path.shift();
@@ -2099,6 +2450,7 @@ function botTipWall(x,y,s)
 function botTipStep(p)
 {
    var x=p.x,y=p.y,vx=p.vx,vy=p.vy,s=_root.SCALE;
+   if(_root.sameFrame) { _root.tacticsProjectileStep(p);return; }
    if(botTipWall(x+vx,y+vy,s))
    {
       var a=botTipWall(x-vx,y+vy,s),b=botTipWall(x+vx,y-vy,s);
@@ -2162,6 +2514,12 @@ function botGuardTip(route)
          }
          if(t<=40) { continue; }
          var score=low+(m==0 && d==0 ? 0.12 : 0);
+         var foe=_root.game["tank"+(1-myTank.playerNumber)];
+         if(_root.sameFrame && foe.alive && myTank.ready && low>=1.18)
+         {
+            var dx=foe._x-p.x,dy=foe._y-p.y;
+            score+=0.18*(dx*p.cos+dy*p.sin)/Math.max(1,Math.hypot(dx,dy));
+         }
          if(score>high) { high=score; best={move:m,turn:d,fire:false}; }
       }
    }
@@ -2391,6 +2749,7 @@ function botBreakClear(p,path)
 function botBreakTrap(here,enemy,cmd,standing)
 {
    var plan=botBreakout;
+   botReconnectPath(here,plan,enemy,standing);
    if(plan && plan.tick+1==botTick && plan.path.length && plan.life>0 &&
       botBreakClear(here,plan.path) && botGuardCrates(enemy,plan.path[0],standing,true)==plan.path[0])
    {
@@ -2499,7 +2858,13 @@ function botBreakTrap(here,enemy,cmd,standing)
                   if(low<1.08) { break; }
                   path.push(act);
                   if(j<14 || j%3 || botLaneHit(botRays,pose,j+1,90,1.5)) { continue; }
-                  var score=low-0.6*botEdgeCost(pose)-0.004*j;
+                  var score=low-0.6*botEdgeCost(pose)-0.004*j-0.7*botPocketCost(enemy,pose.x,pose.y);
+                  var gateRisk=botBlindRisk(pose.x,pose.y);
+                  if(gateRisk>0)
+                  {
+                     var crossing=botLaneHit(botRays,pose,91,210,1.55);
+                     score-=gateRisk*(crossing ? 1.5 : 0.8);
+                  }
                   if(score>high && botGuardCrates(enemy,path[0],standing,true)==path[0])
                   {
                      best=path.slice();high=score;
@@ -2709,6 +3074,67 @@ function botFanTargets(enemy,limit)
    }
    return paths;
 }
+
+// Assess the actual launch pose, independent of which planner requested
+// a shot. Include braking and reversing, and discount escape paths already
+// covered at the right time by one of our live shells.
+function botShotSpread(enemy,pose,limit)
+{
+   var paths=botFanTargets(enemy,limit+2),s=_root.SCALE;
+   var line=botProjectedTrail(pose,limit),covered=0,hits=0,eta=99;
+   for(var i=1;i<=limit;i++)
+   {
+      var q=line[i];
+      if((q.x-line[i-1].x)*pose.cos+(q.y-line[i-1].y)*pose.sin<0.037*s) { break; }
+      for(var k=0;k<paths.length;k++)
+      {
+         if(hits&(1<<k)) { continue; }
+         var v=paths[k][i+1],x=v.x-q.x,y=v.y-q.y;
+         if(x*x+y*y<0.030*s*s) { hits|=1<<k;eta=Math.min(eta,i); }
+      }
+   }
+   for(var j=0;j<botRays.length && hits!=covered;j++)
+   {
+      var r=botRays[j];
+      if(!r.own) { continue; }
+      for(var t=1;t<=limit+1 && t+r.offset<=r.end;t++)
+      {
+         var b=r.points[t+r.offset];
+         for(var a=0;a<paths.length;a++)
+         {
+            if(!((hits&~covered)&(1<<a))) { continue; }
+            var target=paths[a][t],dx=b.x-target.x,dy=b.y-target.y;
+            if(dx*dx+dy*dy<0.026*s*s) { covered|=1<<a; }
+         }
+      }
+   }
+   var fresh=hits&~covered,count=0;
+   for(var mask=fresh;mask;mask=mask&(mask-1)) { count++; }
+   return {hits:hits,fresh:fresh,count:count,eta:eta};
+}
+function botThinShot(enemy,cmd)
+{
+   if(!_root.sameFrame || !enemy.alive || myTank.currentWeapon!="bullet" ||
+      enemy.currentWeapon!="bullet" || !myTank.bulletsFired || botTips.length ||
+      (botDecision!="lane-fire" && botDecision!="fast-window" && botDecision!="run-shot" &&
+       botDecision!="quick-shot" && botDecision!="cross-shot")) { return false; }
+   var s=_root.SCALE,gap=Math.hypot(myTank._x-enemy._x,myTank._y-enemy._y)/s;
+   if(gap<0.84 || gap>2.35 || !botSightClear(myTank._x,myTank._y,enemy._x,enemy._y)) { return false; }
+   var p=botDrivePose(botCurrentPose(),cmd.move,cmd.turn);
+   var a=botShotSpread(enemy,p,Math.min(56,Math.ceil(gap*31+9)));
+   if(a.eta<=9 || a.eta==99) { return false; }
+   if(botRays.length>=7 && myTank.bulletsFired>=3 && botTick-botLastShot<16 &&
+      a.eta>13 && !(a.fresh&32) && !((a.fresh&28) && (a.fresh&448))) { return true; }
+   // Indices 0,1 are current motion and braking; 2..4 reverse,
+   // 5 stationary and 6..8 forward. Preserve genuine crossfire.
+   if(botLastShot>0 && botTick-botLastShot<=10 && myTank.bulletsFired>=2)
+   { // Braking and holding are often the same point. A long,
+      // immediate follow-up must also cover a new moving exit.
+      return !a.fresh || a.count<2 && !(a.fresh&32) ||
+         a.eta>=15 && botTick-botLastShot<=5 && !(a.fresh&(28|448)); }
+   return a.eta>=16 && myTank.bulletsFired>=2 && !(a.hits&34) && a.count<4;
+}
+
 function botDistinctShot(here,cmd,enemy,gap)
 {
    var pose=botDrivePose(here,cmd.move,cmd.turn);
@@ -2808,7 +3234,9 @@ function botFanOrder(here,enemy,cmd,gap,window)
       if(!pinch && !window && age<10 && gap>0.9) { continue; }
       if(!pinch && !(hits&2) && count<3 && eta>10) { continue; }
       if(eta>22 && !pinch && !window && botStillTicks<6) { continue; }
-      var score=count+((hits&1) ? 3 : 0)+((hits&2) ? 1 : 0)-0.07*eta+(turn==cmd.turn ? 0.3 : 0);
+      var split=(fresh&28) && (fresh&448);
+      var score=count+((fresh&1) ? 3 : 0)+((fresh&2) ? 1 : 0)-0.07*eta+(turn==cmd.turn ? 0.3 : 0);
+      if(covered) { score+=(split ? 1.5 : 0)+((fresh&32) ? 0.65 : 0); }
       if(score<=high) { continue; }
       if(turn!=cmd.turn && (botLaneHit(botRays,here,1,36,2) || !botRushSafe(here,cmd.move,turn,18))) { continue; }
       var action={move:cmd.move,turn:turn,impact:eta,fire:true,direct:true,pinch:pinch};
@@ -2854,6 +3282,15 @@ function botRunningLead(here,enemy,gap,window)
       if(x*x+y*y<0.017*s*s)
       {
          cmd.impact=k;
+         // A long lead based solely on the last velocity is fragile when
+         // the target brakes. Preserve one round for the crossing.
+         if(k>14 && myTank.bulletsFired>=2)
+         {
+            var branches=[[botEnemyTrack(enemy,38),0.30],[botEnemyPaceTrack(enemy,38,1),0.25],
+               [botEnemyPaceTrack(enemy,38,0.3),0.25],[botEnemyPaceTrack(enemy,38,0),0.20]];
+            var support=botWindow(enemy,p,branches);
+            if(support.covered<0.57) { return cmd; }
+         }
          cmd.fire=true;
          if(botRiskyReturn(enemy,cmd)) { return; }
          break;
@@ -3114,7 +3551,7 @@ function botCornerOrder(here,enemy,gap)
    if(!botCornerPlan && botTick>=botPeekRetry)
    {
       botPeekRetry=botTick+6;
-      var best,low=Infinity;
+      var best,low=Infinity,work=0;
       for(var m=-1;m<=1;m++)
       {
          for(var d=-1;d<=1;d++)
@@ -3125,7 +3562,7 @@ function botCornerOrder(here,enemy,gap)
                var p=here;
                var path=[];
                var exposed=0;
-               for(var i=1;i<=36;i++)
+               for(var i=1;i<=36 && work<54000;i++)
                {
                   var move=i<=lead || !lead ? m : 0;
                   var turn=i<=lead ? 0 : d;
@@ -3139,6 +3576,9 @@ function botCornerOrder(here,enemy,gap)
                   if(visible && enemy.ready) { exposed++; }
                   if(i+exposed*2>low || exposed>9 || gap>2.3 && i>19) { break; }
                   if(i<=lead && lead>0) { continue; }
+                  // Lower bound on flight time, even with a reflection.
+                  var earliest=Math.max(1,Math.floor((dist-0.38)*50/_root.BULLETSPEED));
+                  if(i+2*exposed+0.53*earliest>=low) { continue; }
                   var across=Math.abs(dx*p.sin-dy*p.cos);
                   if(visible && across>0.16 || !visible && dist>3.25) { continue; }
                   if(_root.tacticsEdge(p.x+p.cos*s*0.31,p.y+p.sin*s*0.31)) { continue; }
@@ -3147,10 +3587,12 @@ function botCornerOrder(here,enemy,gap)
                   var bounces=0,nearest=0.095,eta=0;
                   for(var j=1;j<=98;j++)
                   {
+                     work++;
                      var vx=ball.vx,vy=ball.vy;
-                     _root.tacticsAdvanceProjectile(ball,_root.BULLETHITCHECKINTERVALS);
+                     botBallAdvance(ball,_root.BULLETHITCHECKINTERVALS);
                      if(ball.vx*vx+ball.vy*vy<0.99999*v*v) { bounces++; }
                      if(bounces>2 || bounces && Math.hypot(ball.x-p.x,ball.y-p.y)<0.44*s) { break; }
+                     if(j<earliest) { continue; }
                      var miss=Math.hypot(ball.x-enemy._x,ball.y-enemy._y)/s;
                      if(miss<nearest) { nearest=miss; eta=j; }
                      if(eta && miss>nearest+0.03) { break; }
@@ -3171,6 +3613,7 @@ function botCornerOrder(here,enemy,gap)
    if(!plan) { return; }
    plan.tick=botTick;
    var first=plan.path.shift();
+   plan.last=first;plan.ox=here.x;plan.oy=here.y;plan.oa=myTank._rotation;
    var next=botDrivePose(here,first.move,first.turn);
    if(next.blocked) { botCornerPlan=undefined; return; }
    if(!plan.path.length)
@@ -3293,6 +3736,7 @@ function botFastWindow(here,enemy,gap,bearing,action,standing)
    var s=_root.SCALE;
    var fast=botEnemyPaceTrack(enemy,37,1),slow=botEnemyPaceTrack(enemy,37,0.4);
    var high=slots==1 ? 0.725 : slots==2 ? 0.60 : 0.49;
+   var follow=myTank.bulletsFired>=2 && botLastShot>0 && botTick-botLastShot<=10;
    var best;
    for(var d=-1;d<=1;d++)
    {
@@ -3324,7 +3768,13 @@ function botFastWindow(here,enemy,gap,bearing,action,standing)
       }
       if(botLastShot>0 && botTick-botLastShot<9 && eta>10 && Math.abs(botDifference(p.angle*180/Math.PI+90,botPreviousHeading))<5) { continue; }
       if(eta>26 || a>0.135 || slots<3 && b>0.15) { continue; }
+      if(follow && eta>10)
+      {
+         var spread=botShotSpread(enemy,p,35);
+         if(!spread.fresh || eta>=15 && !(spread.fresh&(28|448))) { continue; }
+      }
       var score=1-(0.46*a+0.30*Math.min(0.23,b)+0.24*Math.min(0.23,c))/0.23+(same ? 0.025 : 0);
+      if(follow && eta>10) { score+=Math.min(0.075,spread.count*0.015); }
       if(score>high)
       {
          high=score;
@@ -3651,7 +4101,12 @@ function botBlindCorner(here,enemy,action,bearing,gap)
             var miss=Math.hypot(q.x-enemy._x,q.y-enemy._y)/s;
             var r=lead[Math.min(69,i+k)];
             if(miss>0.128 || botRunTicks>=5 && Math.hypot(q.x-r.x,q.y-r.y)>0.32*s) { continue; }
-            if(!k) { return {move:side ? 0 : action.move,turn:side ? 0 : action.turn,fire:true,impact:i,reason:"corner-bank"}; }
+            if(!k)
+            {
+               var shot={move:side ? 0 : action.move,turn:side ? 0 : action.turn,fire:true,impact:i,reason:"corner-bank"};
+               if(botBankWindow(enemy,shot)) { return shot; }
+               break;
+            }
             if(botBendMargin(side ? botDrivePose(here,0,-1) : botDrivePose(here,0,1),1,true)<1.25) { break; }
             return {move:0,turn:side ? -1 : 1,fire:false,reason:"bank-turn"};
          }
@@ -3796,3 +4251,1947 @@ function botMaintainBearing(enemy,cmd)
    }
    return cmd;
 }
+
+// Cut each edge leaving a junction. A small component that cannot get
+// back around the cut is a pocket, even when it forks or contains a loop.
+// Ignore large rooms. Cache once per maze, outside the search.
+
+function botMapPockets()
+{
+   var h=myMaze[0].length,n=h*myMaze.length,adj=[],zones=[];
+   for(var id=0;id<n;id++)
+   {
+      var list=_root.tacticsExits(myMaze,Math.floor(id/h),id%h);
+      adj[id]=[];
+      for(var i=0;i<list.length;i++) { adj[id].push(list[i].x*h+list[i].y); }
+   }
+   for(var gate=0;gate<n;gate++)
+   {
+      if(adj[gate].length<3) { continue; }
+      for(var j=0;j<adj[gate].length;j++)
+      {
+         var entry=adj[gate][j],queue=[entry],dist=[];
+         dist[entry]=1;
+         for(var head=0;head<queue.length && queue.length<=10 && !dist[gate];head++)
+         {
+            var u=queue[head];
+            for(var k=0;k<adj[u].length;k++)
+            {
+               var v=adj[u][k];
+               if(u==entry && v==gate || dist[v]) { continue; }
+               dist[v]=dist[u]+1;queue.push(v);
+            }
+         }
+         if(dist[gate] || queue.length>10 || queue.length*2>=n) { continue; }
+         for(var z=0;z<queue.length;z++)
+         {
+            var cell=queue[z];
+            if(!zones[cell] || zones[cell].size<queue.length)
+            { zones[cell]={depth:dist[cell],size:queue.length,inside:dist}; }
+         }
+      }
+   }
+   return {maze:myMaze,zones:zones};
+}
+// Penalize losing an exit, never the act of returning through it.
+// A trapped opponent remains a valid target for pursuit.
+function botPocketCost(enemy,x,y)
+{
+   if(!_root.sameFrame || !enemy.alive) { return 0; }
+   if(!botPocketMap || botPocketMap.maze!=myMaze) { botPocketMap=botMapPockets(); }
+   var h=myMaze[0].length,s=_root.SCALE;
+   var zone=botPocketMap.zones[Math.floor(x/s)*h+Math.floor(y/s)];
+   if(!zone || zone.inside[Math.floor(enemy._x/s)*h+Math.floor(enemy._y/s)]) { return 0; }
+   var before=zone.inside[Math.floor(myTank._x/s)*h+Math.floor(myTank._y/s)] || 0;
+   if(before>=zone.depth) { return 0; }
+   return (before ? 0.45 : 1)+0.16*Math.min(3,zone.depth-1);
+}
+
+// Mark each blind branch from its tip up to, but excluding, a junction.
+// Ordinary through corridors and rooms with multiple ways out stay neutral.
+function botBlindBranches()
+{
+   var width=myMaze.length,height=myMaze[0].length;
+   var map=[];
+   for(var x=0;x<width;x++)
+   {
+      for(var y=0;y<height;y++)
+      {
+         var ways=_root.tacticsExits(myMaze,x,y);
+         if(ways.length!=1) { continue; }
+         var cells=[{x:x,y:y}],last=cells[0],at=ways[0];
+         while(cells.length<=width*height)
+         {
+            ways=_root.tacticsExits(myMaze,at.x,at.y);
+            if(ways.length!=2) { break; }
+            var step=ways[0].x==last.x && ways[0].y==last.y ? ways[1] : ways[0];
+            last=at;cells.push(at);at=step;
+         }
+         if(ways.length<3) { continue; }
+         var outer;
+         for(var i=cells.length-1;i>=0;i--)
+         {
+            var cell=cells[i];
+            outer={x:cell.x,y:cell.y,dx:at.x-cell.x,dy:at.y-cell.y,parent:outer,depth:cells.length-i};
+            map[cell.x*height+cell.y]=outer;
+            at=cell;
+         }
+         outer=undefined;
+      }
+   }
+   return map;
+}
+
+// A projectile bouncing across a narrow corridor can drift through its
+// entire width. Count separate crossings, not samples on the same pass.
+// Cache by cell for this observation only. Shielded and expired rays are
+// already excluded by botWatchRays.
+function botGateSweep(gate)
+{
+   if(gate.frame==botTick) { return gate.risk; }
+   gate.frame=botTick;
+   var s=_root.SCALE,cx=(gate.x+0.5)*s,cy=(gate.y+0.5)*s;
+   var high=0;
+   for(var j=0;j<botRays.length;j++)
+   {
+      var r=botRays[j],last=0,first=0,count=0,outer=-1;
+      var stop=Math.min(r.end,r.offset+360);
+      for(var k=Math.max(r.offset+1,r.start);k<=stop;k+=3)
+      {
+         var p=r.points[k],x=(p.x-cx)/s,y=(p.y-cy)/s;
+         var along=x*gate.dx+y*gate.dy;
+         if(along< -0.51 || along>0.65 || Math.abs(x*gate.dy-y*gate.dx)>0.14) { continue; }
+         var across=p.vx*gate.dy-p.vy*gate.dx;
+         if(Math.abs(across)<Math.abs(p.vx*gate.dx+p.vy*gate.dy)) { continue; }
+         if(last && k-last<12) { continue; }
+         last=k;
+         if(!count) { first=k-r.offset;outer=along; }
+         count++;
+         if(count>=2)
+         {
+            var inward=outer-along;
+            var sweep=inward>0.05 ? 1 : 0.55;
+            high=Math.max(high,sweep*Math.min(1,count/3)*(1-0.45*first/360));
+         }
+      }
+   }
+   gate.risk=high;
+   return high;
+}
+
+function botBlindRisk(x,y)
+{
+   if(!_root.sameFrame || !botRays || !botRays.length) { return 0; }
+   if(!botBlindMap) { botBlindMap=botBlindBranches(); }
+   var s=_root.SCALE,ix=Math.floor(x/s),iy=Math.floor(y/s);
+   if(ix<0 || iy<0 || ix>=myMaze.length || iy>=myMaze[0].length) { return 0; }
+   var gate=botBlindMap[ix*myMaze[0].length+iy],risk=0;
+   if(!gate) { return 0; }
+   var depth=gate.depth;
+   while(gate)
+   {
+      risk=Math.max(risk,botGateSweep(gate));
+      gate=gate.parent;
+   }
+   return risk*(1+0.12*Math.min(3,depth-1));
+}
+// Ordinary shells move at full precision. Ruffle converts the sprite
+// position to twips for each of the three wall tests, including both axes.
+function botBallWall(x,y,s)
+{
+   return botTipWall(Math.floor(x*20)/20,Math.floor(y*20)/20,s);
+}
+function botBallAdvance(p,steps)
+{
+   if(!_root.sameFrame) { _root.tacticsAdvanceProjectile(p,steps);return; }
+   var s=_root.SCALE;
+   var x=p.x,y=p.y,u=p.vx,v=p.vy;
+   var pad=Math.floor(s/16)+1.1;
+   if(Math.abs(x-Math.round(x/s)*s)>pad+Math.abs(u*steps) &&
+      Math.abs(y-Math.round(y/s)*s)>pad+Math.abs(v*steps))
+   { p.x+=u*steps;p.y+=v*steps;return; }
+   for(var i=0;i<steps;i++)
+   {
+      if(botBallWall(x+u,y+v,s))
+      {
+         var a=botBallWall(x-u,y+v,s),b=botBallWall(x+u,y-v,s);
+         if(!a || b) { u=-u; }
+         if(!b || a) { v=-v; }
+      }
+      x+=u;y+=v;
+   }
+   p.x=x;p.y=y;p.vx=u;p.vy=v;
+}
+
+// When all projectiles are ordinary rounds, use the observed lifetime
+// traces for short evasions too. Preserve the unarmed muzzle interval.
+function botBallTracks(paths)
+{
+   if(!_root.sameFrame || !botRays.length || paths.length!=botRays.length) { return paths; }
+   var result=[];
+   for(var i=0;i<botRays.length;i++)
+   {
+      var ray=botRays[i];
+      var first=ray.offset;
+      if(!paths[i].flatShot || paths[i].burstOwner || Math.abs(paths[i][0].x-ray.points[first].x)>0.07 ||
+         Math.abs(paths[i][0].y-ray.points[first].y)>0.07) { return paths; }
+      var last=Math.min(ray.end,first+paths[i].length-1);
+      var track=ray.points.slice(first,last+1);
+      track.flatShot=true;
+      for(var j=0;j<track.length && (j==0 || first+j<ray.start);j++)
+      {
+         var q=track[j];
+         track[j]={x:q.x,y:q.y,vx:q.vx,vy:q.vy,armed:j ? first+j>=ray.start : paths[i][0].armed};
+      }
+      result.push(track);
+   }
+   return result;
+}
+
+// Recheck banks from the final muzzle. The alternate wall envelope is
+// significant only if it can change a hit. A parked opponent may start
+// driving in either direction before a long reflection arrives.
+function botBankWindow(enemy,cmd)
+{
+   if(!_root.sameFrame || !enemy.alive || myTank.currentWeapon!="bullet" || cmd.closeShot || cmd.direct) { return true; }
+   var p=botDrivePose(botCurrentPose(),cmd.move,cmd.turn),s=_root.SCALE;
+   var end=Math.min(140,Math.ceil(cmd.impact>0 ? cmd.impact+8 : 120));
+   var steps=_root.BULLETHITCHECKINTERVALS;
+   var speed=s*_root.BULLETSPEED/(50*steps);
+   var muzzle=4.5*s/16;
+   var a={x:p.x+p.cos*muzzle,y:p.y+p.sin*muzzle,vx:p.cos*speed,vy:p.sin*speed};
+   var b={x:a.x,y:a.y,vx:a.vx,vy:a.vy};
+   var bounced=false,alt=false,hit=0,other=false;
+   var track=botEnemyTrack(enemy,end+1);
+   for(var t=1;t<=end;t++)
+   {
+      var vx=a.vx,vy=a.vy;
+      botBallAdvance(a,steps);
+      _root.tacticsAdvanceProjectile(b,steps);
+      if(a.vx!=vx || a.vy!=vy) { bounced=true; }
+      if(a.vx!=b.vx || a.vy!=b.vy) { alt=true; }
+      var q=track[t];
+      if(Math.abs(a.x-q.x)<0.26*s && Math.abs(a.y-q.y)<0.26*s &&
+         Math.hypot(a.x-q.x,a.y-q.y)<0.22*s && !hit)
+      {
+         if(!bounced) { return true; }
+         hit=t;
+      }
+      if(Math.abs(b.x-q.x)<0.23*s && Math.abs(b.y-q.y)<0.23*s &&
+         Math.hypot(b.x-q.x,b.y-q.y)<0.22*s) { other=true; }
+      if(hit && t>=hit+3) { break; }
+   }
+   if(!bounced) { return true; }
+   if(cmd.split && !alt) { return true; }
+   if(!hit || (alt && !other && (cmd.move || hit>24))) { return false; }
+   if(hit>35 && botStillTicks>=3 && enemy.currentWeapon=="bullet")
+   {
+      var angle=(enemy._rotation-90)*Math.PI/180;
+
+      var mobile=0;
+      for(var sign=-1;sign<=1;sign+=2)
+      {
+         var v=sign>0 ? enemy.forwardSpeed : -enemy.backUpSpeed;
+         var x=enemy._x,y=enemy._y;
+         for(var k=1;k<=Math.min(22,hit-5);k++)
+         {
+            x+=v*Math.cos(angle);y+=v*Math.sin(angle);
+            if(botPoseBlocked(x,y,Math.cos(angle),Math.sin(angle))) { break; }
+            if(Math.hypot(x-enemy._x,y-enemy._y)>0.36*s) { mobile++;break; }
+         }
+      }
+      // With one exit blocked, a settled target is safer to shoot at
+      // than an open target which has only just stopped.
+      if(mobile && (mobile==2 || botStillTicks<14) && (myTank.bulletsFired>=2 || botStillTicks<12))
+      {
+         var opts=botOpenExits(enemy,hit+2);
+         if(opts && botPair(p,opts,hit+2,1).coverage<0.4)
+         {
+            // Recheck with an inset oriented hull on the same candidate paths.
+            var trail=botProjectedTrail(p,hit+1),weight=0,covered=0;
+            for(var j=0;j<opts.length;j++)
+            {
+               var path=opts[j];
+               weight+=path.value;
+               for(var step=1;step<=hit+1;step++)
+               {
+                  var pose=path[step+1],dx=trail[step].x-pose.x,dy=trail[step].y-pose.y;
+                  if(Math.abs(dx*pose.cos+dy*pose.sin)<0.22*s &&
+                     Math.abs(dx*pose.sin-dy*pose.cos)<0.16*s)
+                  {
+                     covered+=path.value;
+                     break;
+                  }
+               }
+            }
+            // Grazing hits become less reliable with flight time and a low
+            // reserve. Require additional support from the movement branches.
+            var confidence=0.4+Math.min(0.18,Math.max(0,hit-48)*0.004)+0.055*Math.max(0,myTank.bulletsFired-1);
+            if(weight<=0 || covered/weight<confidence) { return false; }
+         }
+      }
+   }
+   return true;
+}
+
+// Check the muzzle on the exact escape command. Never alter the route
+// to fire and never use the last slot for a marginal moving intercept.
+function botEscapeReply(enemy,cmd)
+{
+   if(!_root.sameFrame || !myTank.ready || !myTank.triggerReleased || botPendingShot ||
+      myTank.bulletsFired>=_root.settingsMaxBullets-1 || botTick-botLastShot<8 ||
+      _root.tacticsShieldActive(enemy) || botRays.length<2) { return; }
+   var p=botDrivePose(botCurrentPose(),cmd.move,cmd.turn);
+   var dx=enemy._x-p.x,dy=enemy._y-p.y,s=_root.SCALE;
+   var gap=Math.hypot(dx,dy)/s;
+   if(p.blocked || gap>2.05 || gap<0.45 || dx*p.cos+dy*p.sin<=0 ||
+      Math.abs(dx*p.sin-dy*p.cos)>0.32*s || botFieldRoom(p,1)<1.2 ||
+      botManeuverMargin(botTips,2,p)<1.2 || !botSightClear(p.x,p.y,enemy._x,enemy._y)) { return; }
+   var shot={move:cmd.move,turn:cmd.turn,fire:true,direct:true,impact:Math.ceil((gap-0.28)*50/_root.BULLETSPEED)};
+   if(botConfirmShot(enemy,shot) && !botImmediateReturn(enemy,shot)) { return shot; }
+}
+
+// If the first evasive leg runs into a second crossing, compare a
+// short steering arc with a braking tail. Never displace a safe plan.
+function botCounterArc(enemy,base)
+{
+   if(!_root.sameFrame || !myTank.ready || !base.move || botLane || botFieldPlan || botBreakout ||
+      botPocketCommands.length || botManeuver.length || botZones.length || botUnwantedCrates.length ||
+      botRays.length<2 || botRays.length!=botWideTracks.length) { return; }
+   var here=botCurrentPose(),s=_root.SCALE;
+   var dx=enemy._x-here.x,dy=enemy._y-here.y;
+   if(Math.hypot(dx,dy)>2.3*s || !botLaneHit(botRays,here,1,32,1.4)) { return; }
+   var face=botDifference(botBearing(dx,dy),myTank._rotation);
+   if(Math.abs(face)<24 && botSightClear(here.x,here.y,enemy._x,enemy._y)) { return; }
+   var best,high=-Infinity;
+   for(var n=-1;n<9;n++)
+   {
+      var move=n<0 ? base.move : Math.floor(n/3)-1;
+      var turn=n<0 ? base.turn : n%3-1;
+      var p=here,low=1.6;
+      for(var t=1;t<=22;t++)
+      {
+         p=botDrivePose(p,t<=9 ? move : 0,t<=5 ? turn : 0);
+         if(p.blocked || !botLaneSafe(p,t)) { break; }
+         low=Math.min(low,botFieldRoom(p,t),botManeuverMargin(botTips,t+1,p));
+         if(low<1.12) { break; }
+      }
+      if(t<=22) { continue; }
+      if(n<0) { return; }
+      var yaw=Math.abs(botDifference(botBearing(enemy._x-p.x,enemy._y-p.y),p.angle*180/Math.PI+90));
+      var value=low-0.007*yaw-botBlindRisk(p.x,p.y)-0.25*botEdgeCost(p);
+      if(value>high && yaw<=Math.abs(face)+3)
+      {
+         best={move:move,turn:turn,fire:false};high=value;
+      }
+   }
+   return best;
+}
+
+// The game publishes the last applied mask, even when a worker reply missed
+// its window. Reconcile control history before choosing the next action.
+function botObserveDrive()
+{
+   botMissedDrive=undefined;
+   var prev=botSentDrive;
+   botSentDrive=undefined;
+   if(!prev || !_root.sameFrame || _root.appliedDrive==undefined) { return; }
+   var actual=_root.appliedDrive;
+   var m=(actual&1 ? 1 : 0)-(actual&2 ? 1 : 0);
+   var t=(actual&8 ? 1 : 0)-(actual&4 ? 1 : 0);
+   var gap=botTick-prev.tick;
+   if(gap==1 && m==prev.move && t==prev.turn) { return; }
+   botAppliedMove=m || prev.oldMove;
+   botAppliedTurn=t || prev.oldTurn;
+   botMovedAt=m ? botTick-1 : prev.moved;
+   botTurnedAt=t ? botTick-1 : prev.turned;
+   botReverseRun=prev.reverse;
+   if(m<0) { botReverseRun=Math.min(80,botReverseRun+1); }
+   if(m>0) { botReverseRun=Math.max(0,botReverseRun-3); }
+   if(!m) { botReverseRun=Math.max(0,botReverseRun-gap); }
+   if(_root.bulletReceipt==prev.tick) { botReverseRun=0; }
+   // Rejoin a missed steering prefix only if the observed pose still
+   // matches its origin. The shot itself must always be recomputed.
+   var corner=botCornerPlan;
+   if(corner && gap==1 && corner.tick==prev.tick && corner.last && !m && !t &&
+      corner.last.move==prev.move && corner.last.turn==prev.turn && !corner.last.fire &&
+      Math.hypot(myTank._x-corner.ox,myTank._y-corner.oy)<0.01*_root.SCALE &&
+      Math.abs(botDifference(myTank._rotation,corner.oa))<0.5)
+   {
+      corner.path.unshift(corner.last);corner.last=undefined;
+   }
+   else { botCornerPlan=undefined; }
+   botCommit=botShotPlan=undefined;
+   if(gap==1 && prev.weapon==myTank.currentWeapon && prev.weapon=="bullet")
+   {
+      botMissedDrive={move:prev.move,turn:prev.turn,fire:false};
+   }
+}
+
+// Check the remaining trajectory against the observed world, never repeat
+// a stale trigger. Try a missing steering step or join a later safe segment.
+function botReconnectPath(here,plan,enemy,standing)
+{
+   if(!plan || !plan.path.length || plan.tick!=botTick-1 || !botMissedDrive ||
+      botTips.length || botZones.length || botUnwantedCrates.length ||
+      botRays.length!=botWideTracks.length) { return; }
+   var path=plan.path;
+   if(botBreakClear(here,path)) { return; }
+   var steps=[botMissedDrive,{move:0,turn:0,fire:false}];
+   for(var i=0;i<steps.length;i++)
+   {
+      for(var skip=0;skip<=2 && skip<path.length;skip++)
+      {
+         var test=[steps[i]].concat(path.slice(skip));
+         if(test.length>=8 && botBreakClear(here,test) &&
+            botGuardCrates(enemy,test[0],standing,true)==test[0])
+         {
+            plan.path=test;
+            return;
+         }
+      }
+   }
+}
+
+// Risk from the next possible shot, independent of how much closer we
+// will get. A nearly stationary target beside a loaded gun is still exposed.
+function botDuelExposure(pose,enemy,t)
+{
+   if(!enemy.ready || !enemy.alive || enemy.currentWeapon!="bullet") { return 0; }
+   var s=_root.SCALE;
+   var dt=Math.min(10,t);
+   var x=enemy._x+dt*botEnemyVX,y=enemy._y+dt*botEnemyVY;
+   var dx=x-pose.x,dy=y-pose.y;
+   var gap=Math.hypot(dx,dy)/s;
+   if(gap>1.72) { return 0; }
+   var aim=Math.abs(botDifference(botBearing(dx,dy),pose.angle*180/Math.PI+90));
+   var gun=Math.abs(botDifference(botBearing(-dx,-dy),enemy._rotation));
+   var delay=Math.max(0,gun/enemy.turnSpeed-dt);
+   var loss=(myTank.ready ? aim/myTank.turnSpeed : 22)-delay;
+   if(delay>10 || loss<=3 || !botSightClear(pose.x,pose.y,x,y)) { return 0; }
+   return Math.min(1,(1.72-gap)/0.94)*Math.min(1,(loss-3)/13)*(1-delay/13);
+}
+
+// Candidate drive is substituted for the first command, then the SAME
+// remaining plan and stopping point must remain traversable.
+function botKeepsRoute(here,cmd,fire,enemy)
+{
+   var p=botDrivePose(here,cmd.move,cmd.turn);
+   if(p.blocked || botFieldRoom(p,1)<1.10 || botManeuverMargin(botTips,2,p)<1.08) { return false; }
+   if(botFieldPlan)
+   {
+      var path=botFieldPlan.path;
+      for(var j=0;j<path.length;j++)
+      {
+         p=botDrivePose(p,path[j].move,path[j].turn);
+         if(p.blocked || botFieldRoom(p,j+2)<1.08 || botManeuverMargin(botTips,j+2,p)<1.08) { return false; }
+      }
+      return path.length>0 || fire;
+   }
+   if(botLane && botLane.tick==botTick)
+   {
+      var lane=botLane;
+      // Close to an incoming crossing, braking to aim can cost the only
+      // step that clears the hull. Preserve translation through the crossing.
+      var active=lane.commands[lane.index-1];
+      if(active && active.move && !cmd.move && !fire &&
+         (botLaneHit(botRays,here,1,28,1.6) ||
+            (enemy.ready && Math.hypot(enemy._x-here.x,enemy._y-here.y)<1.1*_root.SCALE &&
+               botSightClear(here.x,here.y,enemy._x,enemy._y)))) { return false; }
+      var test=[cmd].concat(lane.commands.slice(lane.index));
+      if(botTips.length || lane.preempt) { return false; }
+      return lane.narrow ? botBendClear(here,test,0) :
+         botLaneCheck(here,test,0,Math.max(45,lane.until-botTick));
+   }
+   return !!fire;
+}
+
+// A long direct intercept should also cover a braking rival. Compare the
+// current heading with the next reachable one before spending a shot.
+function botLeadCoverage(pose,enemy,eta,delay)
+{
+   var s=_root.SCALE;
+   var fast=botEnemyPaceTrack(enemy,eta+10,1);
+   var slow=botEnemyPaceTrack(enemy,eta+10,0.25);
+   var base=botEnemyTrack(enemy,eta+10);
+   var probes=[fast,base,slow],weights=[0.20,0.35,0.45];
+   var score=0,limit=Math.min(eta+7,76);
+   var line=botProjectedTrail(pose,limit);
+   for(var i=0;i<3;i++)
+   {
+      var miss=1;
+      for(var t=1;t<=limit;t++)
+      {
+         var q=line[t],v=probes[i][t+delay+1];
+         if((q.x-line[t-1].x)*pose.cos+(q.y-line[t-1].y)*pose.sin<0.037*s) { break; }
+         var x=(q.x-v.x)/s,y=(q.y-v.y)/s;
+         miss=Math.min(miss,x*x+y*y);
+      }
+      score+=weights[i]*Math.max(0,1-miss/0.045);
+   }
+   return score;
+}
+// A retreating opponent can brake before the projectile arrives. Compare
+// discrete launch times with the same wall and ammunition constraints.
+function botPaceWindow(enemy,standing)
+{
+   if(!_root.sameFrame || botRunTicks<5 || !enemy.ready || !myTank.ready ||
+      !myTank.triggerReleased || botPendingShot || botLane || botFieldPlan || botBreakout ||
+      botTips.length || botPickupCrate || botPocketCommands.length || botZones.length ||
+      botUnwantedCrates.length || _root.tacticsShieldActive(enemy) ||
+      myTank.bulletsFired>=_root.settingsMaxBullets-1 || standing<1.5 ||
+      botLastShot>0 && botTick-botLastShot<8) { return; }
+   var here=botCurrentPose(),s=_root.SCALE;
+   var dx=enemy._x-here.x,dy=enemy._y-here.y,gap=Math.hypot(dx,dy)/s;
+   if(gap<1.22 || gap>2.55 || dx*botEnemyVX+dy*botEnemyVY<0.010*gap*s*s ||
+      Math.abs(botDifference(botBearing(dx,dy),myTank._rotation))>24 ||
+      botLaneHit(botRays,here,1,26,1.65)) { return; }
+   var score=0.48,best;
+   var span=Math.min(68,Math.ceil(gap*32+6));
+   for(var turn=-1;turn<=1;turn++)
+   {
+      var pose=here;
+      for(var delay=0;delay<=(turn ? 2 : 0);delay++)
+      {
+         pose=botDrivePose(pose,0,turn);
+         if(pose.blocked || botFieldRoom(pose,delay+1)<1.2) { break; }
+         var value=botLeadCoverage(pose,enemy,span,delay)-0.018*delay;
+         if(value<=score) { continue; }
+         var cmd={move:0,turn:turn,fire:delay==0,direct:true,impact:Math.ceil((gap-0.28)*50/_root.BULLETSPEED)};
+         if(botGuardCrates(enemy,cmd,standing,true)!=cmd || !botRushSafe(here,0,turn,16)) { continue; }
+         if(cmd.fire && botRiskyReturn(enemy,cmd)) { continue; }
+         score=value;
+         best=cmd;
+      }
+   }
+   if(best) { best.quality=score; }
+   return best;
+}
+
+// Test a second firing line only if the opponent is opening the range.
+// Sweep different braking distances and discard paths already controlled
+// by a live friendly round. No decisions depend on a map or opponent ID.
+function botSplitExit(enemy,cmd)
+{
+   if(!_root.sameFrame || !myTank.ready || !myTank.triggerReleased || !enemy.alive ||
+      myTank.currentWeapon!="bullet" || enemy.currentWeapon!="bullet" || botPendingShot ||
+      _root.tacticsShieldActive(enemy) || botZones.length || botTips.length ||
+      myTank.bulletsFired!=1 || _root.settingsMaxBullets-myTank.bulletsFired<3 ||
+      botLastShot<=0 || botTick-botLastShot>18 || botRunTicks<1 || !cmd.turn) { return; }
+   var here=botCurrentPose(),s=_root.SCALE;
+   var x=enemy._x-here.x,y=enemy._y-here.y,dist=Math.hypot(x,y);
+   if(dist>2.5*s || (x*botEnemyVX+y*botEnemyVY)<0.009*dist*s) { return; }
+   var p=botDrivePose(here,cmd.move,cmd.turn);
+   if(p.blocked || Math.abs(botDifference(p.angle*180/Math.PI+90,botPreviousHeading))<2*myTank.turnSpeed) { return; }
+   var prior;
+   for(var i=0;i<botRays.length;i++) { if(botRays[i].own) { prior=botRays[i];break; } }
+   if(!prior) { return; }
+   var limit=Math.min(96,Math.ceil(42*dist/s)+24);
+   var line=botProjectedTrail(p,limit);
+   var target=botEnemyPaceTrack(enemy,limit+1,1);
+   var gain=0,missing=0,first=Infinity;
+   for(var end=10;end<=limit;end+=10)
+   {
+      var hit=0,covered=false;
+      for(var j=1;j<=limit;j++)
+      {
+         var q=target[Math.min(j+1,end)];
+         var b=prior.points[prior.offset+j+1];
+         if(b && Math.hypot(b.x-q.x,b.y-q.y)<0.17*s) { covered=true; break; }
+         if(!hit && Math.hypot(line[j].x-q.x,line[j].y-q.y)<0.16*s) { hit=j; }
+      }
+      if(!covered)
+      {
+         missing++;
+         if(hit) { gain++; first=Math.min(first,hit); }
+      }
+   }
+   if(gain<3 || gain<missing*0.5) { return; }
+   return {move:cmd.move,turn:cmd.turn,fire:true,split:true,impact:first};
+}
+
+// Compare the earliest direct shots in physical ticks. Plan only before
+// either magazine is committed. A new volley is checked against the tail.
+var botWithdrawal,botNextRace=0;
+function botRaceExit(enemy)
+{
+   if(!_root.sameFrame || !enemy.alive || myTank.currentWeapon!="bullet" ||
+      enemy.currentWeapon!="bullet" || myTank.remoteControlling || botZones.length ||
+      botUnwantedCrates.length || botTips.length || botRays.length!=botWideTracks.length ||
+      _root.tacticsShieldActive(myTank)) { botWithdrawal=undefined; return; }
+   var pose=botCurrentPose(),s=_root.SCALE;
+   var dx=enemy._x-pose.x,dy=enemy._y-pose.y,dist=Math.hypot(dx,dy)/s;
+   var our=Math.abs(botDifference(botBearing(dx,dy),myTank._rotation))/myTank.turnSpeed;
+   var their=Math.abs(botDifference(botBearing(-dx,-dy),enemy._rotation))/enemy.turnSpeed;
+   var plan=botWithdrawal;
+   // An absent input and an unapplied reply can occur together. Rebase
+   // only if the observed hull is still at the previous starting pose.
+   // Otherwise start a fresh search without waiting for the retry timer.
+   if(plan && plan.tick!=botTick-1)
+   {
+      if(botTick-plan.tick<=4 && pose.x==plan.originX && pose.y==plan.originY &&
+         pose.rotation==plan.originHeading && plan.last)
+      {
+         plan.path.unshift(plan.last);
+         plan.tick=botTick-1;
+         plan.last=undefined;
+      }
+      else { plan=botWithdrawal=undefined; botNextRace=botTick; }
+   }
+   // Revalidate the missed translation instead of abandoning the escape.
+   if(plan && botMissedDrive && plan.tick==botTick-1 && plan.last) { plan.path.unshift(plan.last); }
+   if(plan && (plan.tick!=botTick-1 || !plan.path.length ||
+      !botSightClear(pose.x,pose.y,enemy._x,enemy._y))) { plan=botWithdrawal=undefined; }
+   if(!plan)
+   {
+      if(botTick<botNextRace || dist>1.65 || dist<0.58 || !enemy.ready || !myTank.ready ||
+         botRays.length || botLane || botFieldPlan || botPocketCommands.length ||
+         our<5 || !botSightClear(pose.x,pose.y,enemy._x,enemy._y)) { return; }
+      var flight=Math.max(0,dist-0.5)*50/_root.BULLETSPEED;
+      var deadline=Math.min(52,Math.ceil(their+flight));
+      if(deadline<10) { return; }
+      if(our<their+3)
+      {
+         if(our+6<their || botBankClock(enemy,pose,their,Math.ceil(our+flight+10))>=our-2)
+         { botNextRace=botTick+4; return; }
+      }
+      var away=(pose.cos*dx+pose.sin*dy)/s<-0.45*dist;
+      var best,high=-Infinity;
+      // Enumerate translating arcs, including reverse and straight departures.
+      // Compare cover time with the earliest direct shot along each arc.
+      for(var m=-1;m<=1;m+=2)
+      {
+         for(var dir=-1;dir<=1;dir++)
+         {
+            for(var k=0;k<=(dir ? 5 : 0);k++)
+            {
+               var p=pose,path=[],cover=0,margin=100;
+               var hold=dir ? k*3 : 0;
+               for(var t=1;t<=deadline+8;t++)
+               {
+                  var turn=t<=hold ? dir : 0;
+                  var next=botDrivePose(p,m,turn);
+                  if(next.blocked) { break; }
+                  p=next;
+                  path.push({move:m,turn:turn,fire:false});
+                  if(t%3 && t!=deadline && t!=deadline+8) { continue; }
+                  var ux=(p.x-enemy._x)/s,uy=(p.y-enemy._y)/s;
+                  var range=Math.hypot(ux,uy);
+                  if(range<0.58) { break; }
+                  var lane=Math.abs(ux*dy-uy*dx)/(s*dist);
+                  if(!botSightClear(p.x,p.y,enemy._x,enemy._y))
+                  {
+                     if(!cover) { cover=t; }
+                  }
+                  else
+                  {
+                     cover=0;
+                     var yaw=Math.abs(botDifference(botBearing(ux,uy),enemy._rotation))/enemy.turnSpeed;
+                     var eta=yaw+Math.max(0,range-0.51)*50/_root.BULLETSPEED;
+                     margin=Math.min(margin,eta-Math.min(t,deadline));
+                  }
+                  if(t<Math.min(12,deadline)) { continue; }
+                  var score=2.5*(range-dist)+Math.min(1,lane)*2+
+                     0.12*Math.min(14,margin)+0.05*Math.min(t,deadline)+
+                     (cover ? 7+0.10*(deadline-cover)+0.08*(t-cover) : 0);
+                  if(away && m==1) { score+=3; }
+                  if(t>=deadline && !cover && margin<0) { score-=2; }
+                  if(score>high) { high=score;best=path.slice(); }
+               }
+            }
+         }
+      }
+      botNextRace=botTick+5;
+      if(!best || high<1.65) { return; }
+      plan=botWithdrawal={path:best};
+      botShotPlan=botCommit=botRelocation=undefined;
+   }
+   var q=pose;
+   for(var i=0;i<plan.path.length;i++)
+   {
+      var a=plan.path[i];
+      q=botDrivePose(q,a.move,a.turn);
+      if(q.blocked || botFieldRoom(q,i+1)<1.1) { botWithdrawal=undefined;return; }
+   }
+   // A short safe prefix is insufficient when coasting into an axial shot.
+   if(botRays.length && plan.path.length<25 &&
+      botLaneHit(botRays,q,plan.path.length+1,plan.path.length+18,1.45))
+   {
+      botWithdrawal=undefined;
+      return;
+   }
+   plan.tick=botTick;
+   plan.originX=pose.x; plan.originY=pose.y; plan.originHeading=pose.rotation;
+   plan.last=plan.path.shift();
+   return plan.last;
+}
+
+
+
+
+// Movement arbitration has already selected this exact drive. Check the
+// shot independently and leave all ammunition and return vetoes in force.
+function botTransitFire(enemy,cmd)
+{
+   if(!myTank.ready || !myTank.triggerReleased || !enemy.alive || botPendingShot ||
+      myTank.currentWeapon!="bullet" || enemy.currentWeapon!="bullet" ||
+      _root.tacticsShieldActive(enemy) || botTick-botLastShot<7 || botTips.length) { return false; }
+   var p=botDrivePose(botCurrentPose(),cmd.move,cmd.turn),s=_root.SCALE;
+   var dx=enemy._x-p.x,dy=enemy._y-p.y,gap=Math.hypot(dx,dy)/s;
+   if(p.blocked || gap>1.9 || dx*p.cos+dy*p.sin<=0 ||
+      Math.abs(dx*p.sin-dy*p.cos)>0.22*s || !botSightClear(p.x,p.y,enemy._x,enemy._y)) { return false; }
+   var limit=Math.ceil((gap+0.28)*50/_root.BULLETSPEED);
+   var hit=botMeasureAim(p,botEnemyTrack(enemy,limit+2),limit,botEnemyPaceTrack(enemy,limit+2,0.15));
+   if(hit.time>38 || hit.miss>0.013*s*s || hit.slow>0.022*s*s ||
+      !botDirectRayClear(p,hit.vx,hit.vy,hit.time,{checked:0,wall:Infinity})) { return false; }
+   return hit.time;
+}
+
+// Estimate the earliest reachable bank. The enemy need not finish
+// rotating to the direct bearing before their first dangerous shot.
+function botBankClock(enemy,pose,turns,limit)
+{
+   var s=_root.SCALE,base=(enemy._rotation-90)*Math.PI/180;
+   var step=enemy.turnSpeed*Math.PI/180;
+   for(var t=0;t<Math.min(12,turns-2);t++)
+   {
+      for(var d=-1;d<=1;d+=2)
+      {
+         if(!t && d>0) { continue; }
+         var a=base+step*d*t,c=Math.cos(a),v=Math.sin(a);
+         var p={x:enemy._x+s*c*4.5/16,y:enemy._y+s*v*4.5/16,vx:c*s/80,vy:v*s/80};
+         var bounce=false;
+         for(var j=1;j<=limit-t;j++)
+         {
+            var u=p.vx,w=p.vy;
+            botBallAdvance(p,_root.BULLETHITCHECKINTERVALS);
+            if(p.vx!=u || p.vy!=w) { bounce=true; }
+            if(bounce && Math.hypot(p.x-pose.x,p.y-pose.y)<0.23*s) { return t; }
+         }
+      }
+   }
+   return Infinity;
+}
+
+// Reprice the remaining drive at each new observation. Time to point
+// the opponent's gun is compared to time to expose the hull.
+function botCrossCost(here,enemy,path,start)
+{
+   if(!enemy.alive || !enemy.ready || enemy.currentWeapon!="bullet") { return 0; }
+   var s=_root.SCALE,p=here,worst=0;
+   var gap=Math.hypot(enemy._x-p.x,enemy._y-p.y)/s;
+   if(gap>2.65) { return 0; }
+   for(var i=start;i<path.length && i<start+30;i++)
+   {
+      var cmd=path[i],dt=i-start+1;
+      p=botDrivePose(p,cmd.move,cmd.turn);
+      if(dt%4 && i+1<path.length) { continue; }
+      var x=p.x-enemy._x-Math.min(9,dt)*botEnemyVX;
+      var y=p.y-enemy._y-Math.min(9,dt)*botEnemyVY;
+      var r=Math.hypot(x,y)/s;
+      if(r>=1.75 || r>=gap-0.08 || !botSightClear(p.x,p.y,enemy._x,enemy._y)) { continue; }
+      var aim=Math.abs(botDifference(botBearing(x,y),enemy._rotation))/enemy.turnSpeed;
+      var need=myTank.ready ? Math.abs(botDifference(botBearing(-x,-y),p.angle*180/Math.PI+90))/myTank.turnSpeed : 30;
+      if(aim<=dt+4 && need>5) { worst=Math.max(worst,(1.75-r)*Math.min(1,need/10)); }
+   }
+   return worst;
+}
+
+// The final slot can answer a pursuer if the same trajectory covers
+// continued motion and braking. Keep all return and obstruction checks.
+function botPursuitReply(enemy,cmd)
+{
+   if(!_root.sameFrame || !enemy.ready || !enemy.alive || !myTank.ready ||
+      myTank.bulletsFired!=_root.settingsMaxBullets-1 || botTick-botLastShot<16 ||
+      myTank.currentWeapon!="bullet" || enemy.currentWeapon!="bullet") { return; }
+   var p=botDrivePose(botCurrentPose(),cmd.move,cmd.turn),s=_root.SCALE;
+   var x=enemy._x-p.x,y=enemy._y-p.y,gap=Math.hypot(x,y)/s;
+   if(gap<1 || gap>1.9 || x*botEnemyVX+y*botEnemyVY>-0.012*s*s*gap ||
+      Math.abs(botDifference(botBearing(-x,-y),enemy._rotation))>12 ||
+      Math.abs(x*p.sin-y*p.cos)>0.115*s) { return; }
+   var t=botTransitFire(enemy,cmd);
+   if(t && t<=32) { return {move:cmd.move,turn:cmd.turn,direct:true,impact:t,fire:true}; }
+}
+
+// While steering away test the actual reflected trajectory against
+// coasting and braking, and reject any return through our planned drive.
+function botTransitBank(enemy,cmd)
+{
+   if(!myTank.ready || !myTank.triggerReleased || !enemy.alive || botPendingShot ||
+      myTank.bulletsFired || myTank.currentWeapon!="bullet" || enemy.currentWeapon!="bullet" ||
+      _root.tacticsShieldActive(enemy) || botTips.length || !botWithdrawal) { return; }
+   var p=botDrivePose(botCurrentPose(),cmd.move,cmd.turn),s=_root.SCALE;
+   var x=enemy._x-p.x,y=enemy._y-p.y;
+   if(p.blocked || Math.hypot(x,y)>1.55*s || Math.abs(x*p.sin-y*p.cos)<0.35*s) { return; }
+   var trail=botProjectedTrail(p,44),enemyPath=botEnemyTrack(enemy,45);
+   var bounced=false,low=1,best=0,self=p,path=botWithdrawal.path;
+   for(var t=1;t<=44;t++)
+   {
+      var q=trail[t],a=trail[t-1];
+      if((q.x-a.x)*p.cos+(q.y-a.y)*p.sin<0.035*s) { bounced=true; }
+      if(bounced)
+      {
+         if(Math.hypot(q.x-self.x,q.y-self.y)<0.34*s) { return; }
+         var cost=Math.max(Math.hypot(q.x-enemy._x,q.y-enemy._y),Math.hypot(q.x-enemyPath[t].x,q.y-enemyPath[t].y))/s;
+         if(cost<low) { low=cost;best=t; }
+      }
+      if(t<=path.length) { self=botDrivePose(self,path[t-1].move,path[t-1].turn); }
+   }
+   if(low<0.15) { return best; }
+}
+
+// Estimate when a slot will actually reopen. A potential hit is not a receipt.
+function botSlotDelay()
+{
+   var delay=Infinity;
+   for(var j=0;j<botRays.length;j++)
+   {
+      var r=botRays[j];
+      if(r.own) { delay=Math.min(delay,r.end-r.offset); }
+   }
+   return delay;
+}
+
+function botBudgetAllows(enemy,cmd)
+{
+   if(!_root.sameFrame || !enemy.alive || !enemy.ready || enemy.currentWeapon!="bullet" ||
+      myTank.currentWeapon!="bullet" || myTank.bulletsFired<_root.settingsMaxBullets-1 ||
+      cmd.closeShot || cmd.impact<=16 || botSlotDelay()<65) { return true; }
+   var p=botDrivePose(botCurrentPose(),cmd.move,cmd.turn),s=_root.SCALE;
+   var gap=Math.hypot(p.x-enemy._x,p.y-enemy._y)/s;
+   // The reserve has a cost even when the opponent is turning away.
+   // Spend it on a distant direct shot only if braking or accelerating
+   // still leaves a viable intercept before the next round is free.
+   if(gap>1.4 && gap<2.05 && botSlotDelay()>95 && botStillTicks<5 &&
+      cmd.direct && botSightClear(p.x,p.y,enemy._x,enemy._y))
+   {
+      var reserve=botWindow(enemy,p,[[botEnemyTrack(enemy,38),0.35],
+         [botEnemyPaceTrack(enemy,38,1),0.2],[botEnemyPaceTrack(enemy,38,0.35),0.25],
+         [botEnemyPaceTrack(enemy,38,0),0.2]]);
+      if(reserve.covered<0.56) { return false; }
+   }
+   var contested=botStillTicks<8 && enemy.bulletsFired>=_root.settingsMaxBullets-1 && botSlotDelay()>100;
+   if(gap<(contested ? 1.05 : 1.25) || !botSightClear(p.x,p.y,enemy._x,enemy._y)) { return true; }
+   var yaw=Math.abs(botDifference(botBearing(p.x-enemy._x,p.y-enemy._y),enemy._rotation));
+   var eta=Math.ceil((gap-0.25)*50/_root.BULLETSPEED);
+   if(yaw>40 || eta<(contested ? 21 : 26) || botSlotDelay()<eta+40) { return true; }
+   // An accurate snap before a loaded rival completes its turn has priority.
+   var lateral=Math.abs((enemy._x-p.x)*p.sin-(enemy._y-p.y)*p.cos)/s;
+   if(eta<=32 && lateral<0.105 && cmd.direct && (!contested || yaw>16)) { return true; }
+   var exits=botOpenExits(enemy,eta+6);
+   return !exits || botPair(p,exits,eta+6,1).coverage>=0.62;
+}
+
+// Evaluate a possible near-term enemy shot against actual translation,
+// preserving the normal wall and projectile checks on both ends of each step.
+function botReplyDrive(enemy,order,standing)
+{
+   if(!_root.sameFrame || !enemy.alive || !enemy.ready || enemy.currentWeapon!="bullet" ||
+      myTank.currentWeapon!="bullet" || myTank.remoteControlling || botTips.length ||
+      botZones.length || botUnwantedCrates.length || botRays.length!=botWideTracks.length ||
+      botRays.length<3 || order.action.closeShot || _root.tacticsShieldActive(myTank)) { return; }
+   var here=botCurrentPose(),s=_root.SCALE,dx=(here.x-enemy._x)/s,dy=(here.y-enemy._y)/s;
+   var gap=Math.hypot(dx,dy);
+   if(gap>1.85 || gap<0.55 || !botSightClear(here.x,here.y,enemy._x,enemy._y)) { return; }
+   var yaw=Math.abs(botDifference(botBearing(dx,dy),enemy._rotation));
+   if(yaw>40 || myTank.ready && (order.source=="opening" || myTank.bulletsFired<_root.settingsMaxBullets-1 || !enemy.bulletsFired)) { return; }
+   var wait=Math.ceil(Math.max(0,yaw-7)/enemy.turnSpeed);
+   var limit=Math.min(40,Math.max(16,wait+Math.ceil((gap-0.36)*50/_root.BULLETSPEED)+5));
+   var base=order.action,keep=-Infinity,best,high=-Infinity;
+   for(var m=-1;m<=1;m++)
+   {
+      for(var d=-1;d<=1;d++)
+      {
+         var same=m==base.move && d==base.turn;
+         if(!same && !m) { continue; }
+         var cmd={move:m,turn:d,fire:false};
+         if(!same && botGuardCrates(enemy,cmd,standing,true)!=cmd) { continue; }
+         for(var bend=4;bend<=16;bend+=6)
+         {
+            var p=here,low=1.6,clear=1.6,reach=gap;
+            for(var t=1;t<=limit;t++)
+            {
+               var q=botDrivePose(p,m,t<=bend ? d : 0);
+               if(q.blocked) { break; }
+               low=Math.min(low,botFieldRoom(q,t),botBendMargin(p,t,true));
+               if(low<1.055) { break; }
+               p=q;
+               if(t<=wait) { continue; }
+               var x=(p.x-enemy._x)/s,y=(p.y-enemy._y)/s;
+               var along=(dx*x+dy*y)/gap;
+               var cross=(dy*x-dx*y)/gap;
+               var dist=0.28125+(t-wait)*_root.BULLETSPEED/50;
+               clear=Math.min(clear,Math.hypot(along-dist,cross)/0.28);
+               reach=Math.min(reach,along);
+            }
+            if(t>limit)
+            {
+               var value=low+1.35*clear+0.8*(reach-gap);
+               if(same) { keep=Math.max(keep,value); }
+               if(clear>1.1 && value>high) { high=value;best=cmd; }
+            }
+            if(!d || t<=4) { break; }
+         }
+      }
+   }
+   if(best && !botSameDrive(best,base) && high>keep+0.48 && high>2.65) { return best; }
+}
+
+
+
+// When a wall masks a returning round, keep the planned stopping
+// position clear beyond the pass, not just until the next review.
+function botBankExit(here,enemy)
+{
+   if(!enemy.alive || !enemy.bulletsFired || botRays.length<3 ||
+      botSightClear(here.x,here.y,enemy._x,enemy._y)) { return; }
+   var due=Infinity;
+   for(var j=0;j<botRays.length;j++)
+   {
+      var ray=botRays[j];
+      if(ray.own) { continue; }
+      var hit=botLaneHit([ray],here,1,54,1.55);
+      if(!hit || hit<16) { continue; }
+      var head=ray.points[ray.offset],tail=ray.points[ray.offset+hit];
+      if(head && tail && (head.vx!=tail.vx || head.vy!=tail.vy)) { due=Math.min(due,hit); }
+   }
+   if(due==Infinity) { return; }
+   var high=-Infinity,best;
+   for(var m=-1;m<=1;m+=2)
+   {
+      for(var d=-1;d<=1;d++)
+      {
+         for(var bend=4;bend<=16;bend+=4)
+         {
+            var p=here,path=[],low=1.6;
+            for(var t=1;t<=Math.min(36,due+4);t++)
+            {
+               var act={move:m,turn:t<=bend ? d : 0,fire:false};
+               p=botDrivePose(p,m,act.turn);
+               if(p.blocked) { break; }
+               low=Math.min(low,botFieldRoom(p,t));
+               if(low<1.12) { break; }
+               path.push(act);
+               if(t<6 || t%3 || botLaneHit(botRays,p,t+1,due+24,1.55)) { continue; }
+               var score=low-0.015*t-0.3*botEdgeCost(p)-botLaneExposure(here,enemy,path,0);
+               if(!botSightClear(p.x,p.y,enemy._x,enemy._y)) { score+=0.5; }
+               if(score>high && botLaneCheck(here,path,0,due+24)) { high=score;best=path.slice(); }
+            }
+            if(!d) { break; }
+         }
+      }
+   }
+   if(best)
+   {
+      while(best.length<due+4) { best.push({move:0,turn:0,fire:false}); }
+      return best;
+   }
+}
+
+
+// Keep cover after withdrawing until the gun can contest the next sight line.
+function botDuelWindow(enemy,order,fire)
+{
+   if(!_root.sameFrame || !enemy.alive || myTank.currentWeapon!="bullet" || enemy.currentWeapon!="bullet" ||
+      myTank.remoteControlling || botZones.length || botUnwantedCrates.length || botTips.length ||
+      botRays.length!=botWideTracks.length || _root.tacticsShieldActive(myTank) || _root.tacticsShieldActive(enemy) ||
+      order.source=="opening") { return; }
+   var here=botCurrentPose(),s=_root.SCALE,dx=enemy._x-here.x,dy=enemy._y-here.y;
+   var gap=Math.hypot(dx,dy)/s;
+   if(gap>1.45 || gap<0.42) { return; }
+   var err=botDifference(botBearing(dx,dy),myTank._rotation);
+   if(!botSightClear(here.x,here.y,enemy._x,enemy._y))
+   {
+      if(!fire && botTick-botExitSight<=22 && myTank.ready && enemy.bulletsFired && !myTank.bulletsFired &&
+         Math.abs(err)>35 && Math.abs(err)<137)
+      {
+         // Move to a firing edge without losing the turn to a wall.
+         var best,high=-Infinity;
+         for(var m=-1;m<=1;m++)
+         {
+            for(var span=0;span<=15;span+=3)
+            {
+               if(!m && span) { break; }
+               var p=here,low=1.6,first;
+               for(var t=1;t<=24;t++)
+               {
+                  var a=botDifference(botBearing(enemy._x-p.x,enemy._y-p.y),p.angle*180/Math.PI+90);
+                  var turn=Math.abs(a)>myTank.turnSpeed*0.55 ? (a<0 ? -1 : 1) : 0;
+                  var move=t<=span ? m : 0;
+                  if(t==1) { first={move:move,turn:turn,fire:false,reason:"cover-aim"}; }
+                  p=botDrivePose(p,move,turn);
+                  low=Math.min(low,botFieldRoom(p,t),botBendMargin(p,t,true));
+                  if(p.blocked || low<1.09) { break; }
+                  if(t%4) { continue; }
+                  var visible=botSightClear(p.x,p.y,enemy._x,enemy._y);
+                  var rival=Math.abs(botDifference(botBearing(p.x-enemy._x,p.y-enemy._y),enemy._rotation));
+                  if(visible && rival<Math.min(40,t*enemy.turnSpeed+6) && Math.abs(a)>rival) { break; }
+                  if(t>=16)
+                  {
+                     var value=low+0.04*t-0.06*Math.abs(a)+(visible ? 3 : 0)-0.035*span;
+                     if(value>high) { high=value;best=first; }
+                  }
+               }
+            }
+         }
+         return best;
+      }
+      return;
+   }
+   // Roll out shots from the rival's current heading, immediate steering,
+   // and a delayed aimed reply. All share the same wall physics as real rounds.
+   var foe=botDifference(botBearing(-dx,-dy),enemy._rotation);
+   var danger=enemy.ready && Math.abs(foe)<38;
+   var attack=myTank.bulletsFired<_root.settingsMaxBullets-1 && myTank.ready && myTank.triggerReleased && !botPendingShot &&
+      botTick-botLastShot>=6 && Math.abs(err)<24;
+   if(gap>1.3 || (!danger && !attack) || (fire && order.action.bank)) { return; }
+   var horizon=Math.min(32,Math.ceil((gap+0.16)*50/_root.BULLETSPEED)+5);
+   var replies=[];
+   if(danger)
+   {
+      for(var d=-1;d<=2;d++)
+      {
+         var delay=d==2 ? Math.max(2,Math.ceil(Math.abs(foe)/enemy.turnSpeed)-1) : 0;
+         var a=(enemy._rotation-90+(d==2 ? foe : d*enemy.turnSpeed))*Math.PI/180;
+         var ray=botProjectedTrail({x:enemy._x,y:enemy._y,cos:Math.cos(a),sin:Math.sin(a)},horizon-delay);
+         replies.push({path:ray,delay:delay});
+      }
+   }
+   var base=order.action,best,high=-Infinity,keep=-Infinity,counter;
+   var fast=attack ? botEnemyTrack(enemy,horizon+2) : undefined;
+   var slow=attack ? botEnemyPaceTrack(enemy,horizon+2,0.18) : undefined;
+   for(var m=-1;m<=1;m++)
+   {
+      for(var dir=-1;dir<=1;dir++)
+      {
+         var same=base.move==m && base.turn==dir;
+         var next=botDrivePose(here,m,dir);
+         if(next.blocked) { continue; }
+         var hit=-1,confirmed=false;
+         if(attack)
+         {
+            var wall={checked:0,wall:Infinity};
+            hit=botDirectImpact(enemy,next,fast,1,horizon-1,wall);
+            if(hit>0 && hit<=22 && botDirectImpact(enemy,next,slow,1,horizon-1,wall)>0)
+            {
+               confirmed=true;
+            }
+         }
+         if(same && confirmed && !fire && hit<=12 && myTank.bulletsFired<_root.settingsMaxBullets-1)
+         { counter={move:m,turn:dir,fire:true,direct:true,impact:hit,reason:"duel-counter"}; }
+         for(var bend=1;bend<=13;bend+=4)
+         {
+            var p=here,low=1.6,clear=1.6,worst=0;
+            for(var t=1;t<=horizon;t++)
+            {
+               var q=botDrivePose(p,t>bend && bend<=5 ? 0 : m,t<=bend ? dir : 0);
+               if(q.blocked) { break; }
+               low=Math.min(low,botFieldRoom(q,t),botBendMargin(p,t,true));
+               if(low<1.08) { break; }
+               p=q;
+               for(var j=0;j<replies.length;j++)
+               {
+                  var shot=replies[j];
+                  if(t<=shot.delay || confirmed && shot.delay>hit) { continue; }
+                  var point=shot.path[t-shot.delay];
+                  var x=(point.x-p.x)/s,y=(point.y-p.y)/s;
+                  var room=Math.max(Math.abs(x*p.cos+y*p.sin)/0.26,Math.abs(y*p.cos-x*p.sin)/0.20);
+                  clear=Math.min(clear,room);
+                  if(room<1.03) { worst=1;break; }
+               }
+               if(worst) { break; }
+            }
+            if(t>horizon)
+            {
+               var aim=Math.abs(botDifference(botBearing(enemy._x-p.x,enemy._y-p.y),p.angle*180/Math.PI+90));
+               var score=low+clear-0.006*aim+(confirmed ? 5-0.07*hit : 0)+(same ? 0.25 : 0);
+               if(same) { keep=Math.max(keep,score); }
+               if(score>high)
+               {
+                  best={move:m,turn:dir,fire:confirmed,direct:confirmed,impact:hit,reason:confirmed ? "duel-shot" : "duel-exit"};
+                  high=score;
+               }
+            }
+            if(t<=1 || !dir && bend>=9) { break; }
+         }
+      }
+   }
+   if(best && best.fire && !fire && !botImmediateReturn(enemy,best)) { return best; }
+   if(best && danger && keep==-Infinity && !botSameDrive(base,best) && (!fire || best.fire) &&
+      Math.abs(foe)<24 && ((!botFieldPlan && !botLane && !botCrossPlan && !botManeuver.length && botRays.length<=2) || (base.move && Math.abs(err)>34 && (dx*here.cos+dy*here.sin)*base.move>0 && keep==-Infinity))) { return best; }
+   if(!best && counter && !botImmediateReturn(enemy,counter)) { return counter; }
+
+}
+
+
+// Predict the whole exposed approach, even when both tanks still have ammunition.
+function botClosingRisk(here,enemy,path,index)
+{
+   if(!enemy.alive || !enemy.ready || enemy.currentWeapon!="bullet" || myTank.currentWeapon!="bullet" || !path) { return 0; }
+   var s=_root.SCALE,dx=here.x-enemy._x,dy=here.y-enemy._y,gap=Math.hypot(dx,dy)/s;
+   if(gap>2.8 || gap<0.5) { return 0; }
+   var p=here,risk=0;
+   for(var t=1;t<=Math.min(30,path.length-index);t++)
+   {
+      var cmd=path[index+t-1];
+      p=botDrivePose(p,cmd.move,cmd.turn);
+      if(t%4 && t!=path.length-index) { continue; }
+      var dt=Math.min(t,16),x=enemy._x+dt*botEnemyVX,y=enemy._y+dt*botEnemyVY;
+      var dist=Math.hypot(p.x-x,p.y-y)/s;
+      if(dist>=1.82 || dist>gap-0.06 || (p.x-here.x)*dx+(p.y-here.y)*dy>=0) { continue; }
+      var gun=Math.abs(botDifference(botBearing(p.x-x,p.y-y),enemy._rotation));
+      var aim=Math.abs(botDifference(botBearing(x-p.x,y-p.y),p.angle*180/Math.PI+90));
+      var lost=aim-Math.max(0,gun-enemy.turnSpeed*Math.min(10,t));
+      if(lost>26 && gun<44 && botSightClear(p.x,p.y,x,y))
+      { risk=Math.max(risk,Math.min(1,(lost-20)/48)*Math.min(1,(1.85-dist)*2)); }
+   }
+   return risk;
+}
+
+// A stop is a candidate only if the trailing projectile will also miss it.
+function botSeparate(here,enemy,standing,horizon)
+{
+   var s=_root.SCALE,gap=Math.hypot(here.x-enemy._x,here.y-enemy._y)/s;
+   var best,high=-Infinity;
+   for(var m=-1;m<=1;m++)
+   {
+      for(var d=-1;d<=1;d++)
+      {
+         var first={move:m,turn:d,fire:false};
+         if(botGuardCrates(enemy,first,standing,true)!=first) { continue; }
+         var p=here,low=1.6,path=[];
+         for(var t=1;t<=48;t++)
+         {
+            var cmd=t<=6 ? first : {move:m,turn:0,fire:false};
+            var q=botDrivePose(p,cmd.move,cmd.turn);
+            if(q.blocked) { break; }
+            low=Math.min(low,botFieldRoom(q,t),botBendMargin(p,t,true));
+            if(low<1.08) { break; }
+            p=q;path.push(cmd);
+            if(t%4) { continue; }
+            var dist=Math.hypot(p.x-enemy._x,p.y-enemy._y)/s;
+            if(dist<gap+0.12 || botLaneHit(botRays,p,t+1,horizon,1.55)) { continue; }
+            var score=low+Math.min(0.72,dist-gap)-0.009*t-0.003*Math.abs(botDifference(botBearing(enemy._x-p.x,enemy._y-p.y),p.angle*180/Math.PI+90));
+            if(score>high && !botClosingRisk(here,enemy,path,0) && botLaneCheck(here,path,0,horizon)) { best=path.slice();high=score; }
+         }
+      }
+   }
+   return best;
+}
+function botRouteGuard(enemy,order,standing,fire)
+{
+   if(fire || !_root.sameFrame || !enemy.alive || !enemy.ready || !order.action.move ||
+      myTank.currentWeapon!="bullet" || enemy.currentWeapon!="bullet" || botZones.length || botTips.length ||
+      botUnwantedCrates.length || botRays.length!=botWideTracks.length || order.source=="opening" ||
+      !(order.score<0 || botFieldPlan || botLane)) { return; }
+   var here=botCurrentPose(),s=_root.SCALE,dx=enemy._x-here.x,dy=enemy._y-here.y;
+   if(Math.hypot(dx,dy)>1.95*s || order.action.move*(dx*here.cos+dy*here.sin)<=0) { return; }
+   var path=[order.action];
+   for(var t=1;t<12;t++) { path.push({move:order.action.move,turn:t<4 ? order.action.turn : 0}); }
+   if(botClosingRisk(here,enemy,path,0)<=0.18) { return; }
+   var alt=botSeparate(here,enemy,standing,48);
+   if(alt) { return {move:alt[0].move,turn:alt[0].turn,fire:false,reason:"separate"}; }
+}
+
+// Near a corner the centre line can be blocked while the hull is hittable.
+// Only spend a reserved round when a live slot will reopen before impact.
+function botWindowConfirmed(enemy,p,cap)
+{
+   var ray={checked:0,wall:Infinity},limit=cap+2;
+   var fast=botDirectImpact(enemy,p,botEnemyPaceTrack(enemy,limit,1),1,cap,ray);
+   if(fast<=0) { return 0; }
+   var brake=botDirectImpact(enemy,p,botEnemyPaceTrack(enemy,limit,0.3),1,cap,ray);
+   if(brake<=0) { return 0; }
+   var stop=botDirectImpact(enemy,p,botEnemyPaceTrack(enemy,limit,0),1,cap,ray);
+   return stop>0 ? Math.max(stop,brake,fast) : 0;
+}
+
+// Before crossing a blind mouth check both the incoming salvo and the
+// bearing on emergence. Keep the first drive only, replan from live input.
+function botScreenArc(enemy,order,standing)
+{
+   if(!_root.sameFrame || !enemy.alive || botRays.length<6 || botRays.length!=botWideTracks.length ||
+      myTank.currentWeapon!="bullet" || enemy.currentWeapon!="bullet" || botZones.length ||
+      botUnwantedCrates.length || myTank.remoteControlling || order.source=="opening") { return; }
+   var here=botCurrentPose(),s=_root.SCALE;
+   var gap=Math.hypot(enemy._x-here.x,enemy._y-here.y)/s;
+   if(gap>1.65 || gap<0.65 || botSightClear(here.x,here.y,enemy._x,enemy._y)) { return; }
+   var late=enemy.ready && Math.abs(botDifference(botBearing(enemy._x-here.x,enemy._y-here.y),myTank._rotation))>52;
+   var volley=enemy.bulletsFired>=_root.settingsMaxBullets-1 && botRays.length>=8 && !botTips.length;
+   if(!late && !volley) { return; }
+   var high=-Infinity,best,base=order.action,keep=-Infinity;
+   for(var m=-1;m<=1;m++)
+   {
+      for(var d=-1;d<=1;d++)
+      {
+         var cmd={move:m,turn:d,fire:false,reason:"screen-arc"};
+         if(botGuardCrates(enemy,cmd,standing,true)!=cmd) { continue; }
+         var p=here,low=1.6;
+         for(var t=1;t<=32;t++)
+         {
+            var q=botDrivePose(p,m,d);
+            if(q.blocked) { break; }
+            low=Math.min(low,botFieldRoom(q,t),botBendMargin(p,t,true),botManeuverMargin(botTips,t+1,q));
+            if(low<1.06) { break; }
+            p=q;
+            if(t%4) { continue; }
+            var open=botSightClear(p.x,p.y,enemy._x,enemy._y);
+            var yaw=Math.abs(botDifference(botBearing(enemy._x-p.x,enemy._y-p.y),p.angle*180/Math.PI+90));
+            if(open && late && yaw>36) { break; }
+            if(t<8 || botLaneHit(botRays,p,t+1,volley ? 58 : 36,1.16)) { continue; }
+            var score=low-0.008*t-0.003*yaw+(open ? 0 : 0.35);
+            if(botSameDrive(cmd,base)) { keep=Math.max(keep,score); }
+            if(score>high) { high=score;best=cmd; }
+         }
+      }
+   }
+   if(best && high>keep+0.3 && !botSameDrive(best,base)) { return best; }
+}
+
+// A corridor ending at a wall can look safe until a volley returns.
+// Count independent continuations beyond the cell, not just doorways.
+function botPassRoom(p)
+{
+   var cell=_root.tacticsCell(myMaze,p.x,p.y);
+   var out=_root.tacticsExits(myMaze,cell.x,cell.y),open=0;
+   for(var i=0;i<out.length;i++)
+   {
+      if(!botBranchDepth(cell,out[i])) { open++; }
+   }
+   return open+0.15*out.length;
+}
+
+// Two turns with a straight leg between them can thread a doorway
+// without steering into the blind branch. Share rollout prefixes.
+function botPassSearch(here,enemy)
+{
+   var s=_root.SCALE,start=botPassRoom(here),best,high=0;
+   if(start>=2) { return; }
+   var cache={};
+   for(var side=-1;side<=1;side+=2)
+   {
+      for(var a=3;a<=15;a+=4)
+      {
+         for(var b=0;b<=20;b+=5)
+         {
+            for(var c=4;c<=16;c+=6)
+            {
+               var p=here,low=1.6;
+               for(var t=1;t<=60;t++)
+               {
+                  var turn=t<=a ? side : t<=a+b ? 0 : t<=a+b+c ? -side : 0;
+                  p=botDrivePose(p,t<=a ? 0 : 1,turn);
+                  if(p.blocked) { break; }
+                  low=Math.min(low,botBendMargin(p,t,true),botFieldRoom(p,t));
+                  if(low<1.02) { break; }
+                  if(t<36 || t%6) { continue; }
+                  var cell=_root.tacticsCell(myMaze,p.x,p.y);
+                  var id=cell.y+":"+cell.x;
+                  if(cache[id]==undefined) { cache[id]=botPassRoom(p); }
+                  var freedom=cache[id];
+                  if(freedom<1.2) { continue; }
+                  var dist=Math.hypot(here.x-p.x,here.y-p.y)/s;
+                  if(dist<1.05) { continue; }
+                  var entry=botPocketCost(enemy,p.x,p.y);
+                  var score=dist+0.55*freedom+low-0.02*a-5.5*entry;
+                  if(entry && botLaneHit(botRays,p,t+1,t+60,1.45)) { continue; }
+                  if(score<=high) { continue; }
+                  high=score;
+                  best={a:a,b:b,c:c,side:side,length:t,index:0};
+               }
+            }
+         }
+      }
+   }
+   return best;
+}
+function botPassStep(plan,i)
+{
+   var turn=i<plan.a ? plan.side : i<plan.a+plan.b ? 0 : i<plan.a+plan.b+plan.c ? -plan.side : 0;
+   return {move:i<plan.a ? 0 : 1,turn:turn,fire:false};
+}
+// An omitted steering command can move a crossing by a whole hull width.
+// Do not replay its trigger. Rejoin only after testing every remaining step.
+function botPassClear(here,plan,index)
+{
+   var p=here;
+   for(var i=index;i<plan.length;i++)
+   {
+      var cmd=botPassStep(plan,i);
+      p=botDrivePose(p,cmd.move,cmd.turn);
+      if(p.blocked || botFieldRoom(p,i-index+1)<1.02) { return false; }
+   }
+   return true;
+}
+
+function botPassOrder(enemy,standing,newShot)
+{
+   var plan=botPassage;
+   botPassage=undefined;
+   if(!_root.sameFrame || myTank.currentWeapon!="bullet" || enemy.currentWeapon!="bullet" ||
+      botZones.length || botUnwantedCrates.length || myTank.remoteControlling || botRays.length!=botWideTracks.length)
+   { return; }
+   var here=botCurrentPose(),s=_root.SCALE;
+   var distance=Math.hypot(enemy._x-here.x,enemy._y-here.y)/s;
+   if(enemy.alive && distance<1.45) { return; }
+   var drift=false;
+   if(plan)
+   {
+      var q=plan.expected;
+      drift=botMissedDrive || botTick!=plan.tick+1 || Math.hypot(q.x-here.x,q.y-here.y)>0.015*s ||
+         q.cos*here.cos+q.sin*here.sin<0.999;
+      if(drift && plan.index>0 && botPassClear(here,plan,plan.index-1)) { plan.index--; }
+      else if(plan.index>=plan.length || !botPassClear(here,plan,plan.index)) { plan=undefined; }
+   }
+   if(!plan && (drift || newShot && botTick>=botPassRetry) && botRays.length>=3 && myTank.bulletsFired &&
+      enemy.bulletsFired>=2 && (!enemy.alive || distance>2.25))
+   {
+      botPassRetry=botTick+8;
+      plan=botPassSearch(here,enemy);
+   }
+   if(!plan) { return; }
+   var step=botPassStep(plan,plan.index++);
+   if(botGuardCrates(enemy,step,standing,true)!=step) { return; }
+   var next=botDrivePose(here,step.move,step.turn);
+   plan.expected={x:next.x,y:next.y,cos:next.cos,sin:next.sin};
+   plan.tick=botTick;
+   botPassage=plan;
+   return step;
+}
+
+// Test the new round along the actual remaining exit, including its bounces.
+function botPassFire(chosen)
+{
+   var plan=botPassage,p=botDrivePose(botCurrentPose(),chosen.move,chosen.turn);
+   if(!plan || p.blocked) { return false; }
+   // The projectile starts inside the padded safety ellipse. Until the
+   // first deflection it outruns the tank, even at full forward speed.
+   var s=_root.SCALE,velocity=s*_root.BULLETSPEED/50;
+   var vx=velocity*p.cos,vy=velocity*p.sin;
+   var trail=botProjectedTrail(p,plan.length-plan.index+1),returned=false;
+   for(var i=plan.index;i<plan.length;i++)
+   {
+      var cmd=botPassStep(plan,i),t=i-plan.index+1;
+      p=botDrivePose(p,cmd.move,cmd.turn);
+      if(p.blocked) { return false; }
+      if(!returned)
+      {
+         var dx=trail[t].x-trail[t-1].x-vx,dy=trail[t].y-trail[t-1].y-vy;
+         if(dx*dx+dy*dy<0.000001) { continue; }
+         returned=true;
+      }
+      if(_root.tacticsClearance(trail,t,p.x,p.y,p.cos,p.sin,s)<1.1) { return false; }
+   }
+   return true;
+}
+// Compare the existing order with evasive counterfire from the same pose.
+// Check the muzzle and hull separately: a blocked centre line need not
+// prevent a round from clipping the front of a moving tank.
+function botReplyFan(enemy,here,horizon)
+{
+   var fan=[],s=_root.SCALE;
+   var lead=botDifference(botBearing(here.x-enemy._x,here.y-enemy._y),enemy._rotation);
+   for(var j=-1;j<=3;j++)
+   {
+      var delay=j<2 ? 0 : Math.max(1,Math.ceil(Math.abs(lead)/enemy.turnSpeed)-1);
+      if(delay>=horizon-2) { continue; }
+      var a=(enemy._rotation-90+(j<2 ? j*enemy.turnSpeed : lead))*Math.PI/180;
+      var advance=j==3 ? Math.min(delay,5)*enemy.forwardSpeed : 0;
+      var q={cos:Math.cos(a),sin:Math.sin(a),x:enemy._x+advance*Math.cos(a),y:enemy._y+advance*Math.sin(a)};
+      if(advance && botPoseBlocked(q.x,q.y,q.cos,q.sin)) { continue; }
+      if(_root.tacticsEdge(q.x+s*0.28*q.cos,q.y+s*0.28*q.sin)) { continue; }
+      fan.push({delay:delay,path:botProjectedTrail(q,horizon-delay)});
+   }
+   return fan;
+}
+
+function botReplyRoom(p,fan,t)
+{
+   var s=_root.SCALE,room=1.6;
+   for(var j=0;j<fan.length;j++)
+   {
+      var r=fan[j];
+      if(t<=r.delay) { continue; }
+      var q=r.path[t-r.delay],x=(q.x-p.x)/s,y=(q.y-p.y)/s;
+      if(Math.abs(x)>0.54 || Math.abs(y)>0.54) { continue; }
+      var u=x*p.cos+y*p.sin,v=Math.abs(y*p.cos-x*p.sin);
+      room=Math.min(room,Math.max(Math.abs(u)/0.25,v/0.19));
+      if(u>0) { room=Math.min(room,Math.max(u/0.31,v/0.06)); }
+   }
+   return room;
+}
+
+// Same comparison for the nominal trajectory and for lost movement ticks.
+// Preserve a confirmed shot. Relinquish a route only for a clear improvement.
+function botRaceReview(enemy,base,fire,standing)
+{
+   if(!_root.sameFrame || !enemy.alive || !enemy.ready || myTank.remoteControlling ||
+      enemy.currentWeapon!="bullet" || myTank.currentWeapon!="bullet" || botZones.length ||
+      botUnwantedCrates.length || botRays.length!=botWideTracks.length ||
+      _root.tacticsShieldActive(myTank) || _root.tacticsShieldActive(enemy)) { return; }
+   var here=botCurrentPose(),s=_root.SCALE,x=here.x-enemy._x,y=here.y-enemy._y;
+   var gap=Math.hypot(x,y)/s;
+   if(gap>1.46 || gap<0.52 || fire) { return; }
+   var foil=botDifference(botBearing(x,y),enemy._rotation);
+   var foe=Math.abs(foil);
+   var delta=botDifference(botBearing(-x,-y),myTank._rotation);
+   var aim=Math.abs(delta);
+   // Fresh tracks can make the short-range guard alternate directions.
+   // Keep withdrawing only when the entire arc is clear at both timings.
+   if(botTips.length)
+   {
+      if(myTank.bulletsFired || gap>1.24 || foe>54 || aim<foe+8 || base.move<0) { return; }
+      var dir=delta>0 ? 1 : -1;
+      var away={move:-1,turn:dir,fire:false,reason:"extend-cover"};
+      var u=here;
+      for(var j=1;j<=16;j++)
+      {
+         u=botDrivePose(u,-1,dir);
+         if(u.blocked || Math.min(botBendMargin(u,j,true),botBendMargin(u,j+2,true))<1.25) { return; }
+      }
+      if(Math.hypot(u.x-enemy._x,u.y-enemy._y)>s*(gap+0.18) &&
+         botGuardCrates(enemy,away,standing,true)==away) { return away; }
+      return;
+   }
+   // Reaching partial cover is not a reason to turn back into a loaded
+   // muzzle. Continue the lateral crossing if waiting loses the gun race.
+   if(!botRays.length && !myTank.bulletsFired && gap<0.93 && aim>80 && aim<149 &&
+      foe<48 && aim>foe+40 && !botWithdrawal && !botSightClear(here.x,here.y,enemy._x,enemy._y))
+   {
+      var q=here;
+      for(var k=1;k<=6;k++)
+      {
+         q=botDrivePose(q,1,0);
+         if(q.blocked || botSightClear(q.x,q.y,enemy._x,enemy._y)) { break; }
+      }
+      if(k>6 && Math.hypot(q.x-enemy._x,q.y-enemy._y)>s*(gap+0.05))
+      { return {move:1,turn:0,fire:false,reason:"cross-cover"}; }
+   }
+   if(foe>22 || aim<foe+18 || aim<34 || !botRays.length || botRays.length>4 ||
+      myTank.bulletsFired || botSightClear(here.x,here.y,enemy._x,enemy._y)) { return; }
+   var horizon=Math.min(30,Math.ceil((gap+0.08)*50/_root.BULLETSPEED));
+   var fan=botReplyFan(enemy,here,horizon);
+   if(!fan.length) { return; }
+   var best,high=-Infinity,keep=-Infinity;
+   var track=botEnemyTrack(enemy,horizon+2);
+   for(var m=-1;m<=1;m++)
+   {
+      for(var d=-1;d<=1;d++)
+      {
+         var same=m==base.move && d==base.turn;
+         var p=here,low=1.6,reply=1.6,grace=1.6;
+         for(var t=1;t<=horizon;t++)
+         {
+            var q=botDrivePose(p,m,t<=8 ? d : 0);
+            if(q.blocked) { break; }
+            low=Math.min(low,botFieldRoom(q,t),botBendMargin(p,t,true));
+            if(low<1.06) { break; }
+            reply=Math.min(reply,botReplyRoom(q,fan,t));
+            if(t<horizon) { grace=Math.min(grace,botReplyRoom(q,fan,t+1),botFieldRoom(q,t+1)); }
+            if(t+2<=horizon) { grace=Math.min(grace,botReplyRoom(q,fan,t+2),botFieldRoom(q,t+2)); }
+            p=q;
+         }
+         if(t<=horizon) { continue; }
+         var near=Math.min(Math.hypot(p.x-enemy._x,p.y-enemy._y),Math.hypot(p.x-track[horizon].x,p.y-track[horizon].y))/s;
+         var turn=Math.abs(botDifference(botBearing(enemy._x-p.x,enemy._y-p.y),p.angle*180/Math.PI+90));
+         var score=low+reply+Math.min(reply,grace)+2.6*(near-gap)-0.007*turn;
+         if(reply<1.04) { score-=5; }
+         if(grace<1.02) { score-=2; }
+         if(same) { keep=score; }
+         if(score>high && reply>=1.06 && grace>1.01)
+         {
+            var cmd={move:m,turn:d,fire:false,reason:"race-cover"};
+            if(botGuardCrates(enemy,cmd,standing,true)!=cmd) { continue; }
+            high=score;best=cmd;
+         }
+      }
+   }
+   if(best && high>keep+0.55 && !botSameDrive(base,best)) { return best; }
+}
+
+// A bank aimed beyond the first return is unsafe when the shot sweeps
+// back through the space needed to turn away from the opponent.
+function botBankTransitRisk(enemy,cmd)
+{
+   if(!_root.sameFrame || cmd.direct || cmd.closeShot || !(cmd.impact>42) ||
+      myTank.currentWeapon!="bullet" || enemy.currentWeapon!="bullet") { return false; }
+   var p=botDrivePose(botCurrentPose(),cmd.move,cmd.turn),s=_root.SCALE;
+   if(p.blocked || Math.hypot(p.x-enemy._x,p.y-enemy._y)>1.65*s) { return false; }
+   var trail=botProjectedTrail(p,40),outside=false;
+   for(var t=1;t<trail.length;t++)
+   {
+      var dx=trail[t].x-p.x,dy=trail[t].y-p.y;
+      var r=(dx*dx+dy*dy)/(s*s);
+      if(r>0.32) { outside=true; }
+      if(outside && r<0.235 && t<cmd.impact-8) { return true; }
+   }
+   return false;
+}
+
+// Once the other tank is gone, the entire volley is known. Search a
+// turn followed by a coast and a brake before the first pass closes.
+function botSurvivalOrder(enemy,standing)
+{
+   if(enemy.alive || !_root.sameFrame || myTank.remoteControlling || botZones.length ||
+      botUnwantedCrates.length || botRays.length!=botWideTracks.length || !botRays.length)
+   { botSurvival=undefined;return; }
+   var here=botCurrentPose(),plan=botSurvival;
+   botSurvival=undefined;
+   if(plan && plan.tick==botTick-1 && plan.path.length)
+   {
+      botReconnectPath(here,plan,enemy,standing);
+      if(botBreakClear(here,plan.path))
+      {
+         plan.tick=botTick;botSurvival=plan;
+         return plan.path.shift();
+      }
+   }
+   if(botTick<botSurvivalRetry || !botLaneHit(botRays,here,1,72,1.38)) { return; }
+   botSurvivalRetry=botTick+4;
+   var best,high=1.012;
+   for(var m=-1;m<=1;m+=2)
+   {
+      for(var d=-1;d<=1;d+=2)
+      {
+         for(var arc=0;arc<=30;arc+=2)
+         {
+            if(d==1 && !arc) { continue; }
+            var p=here,low=1.6,path=[];
+            for(var t=1;t<=78;t++)
+            {
+               var turn=t<=arc ? d : 0;
+               var q=botDrivePose(p,m,turn);
+               if(q.blocked) { break; }
+               low=Math.min(low,botBendMargin(q,t,true),botFieldRoom(q,t));
+               if(low<=high) { break; }
+               p=q;path.push({move:m,turn:turn,fire:false});
+               if(t<6 || t%3 || botLaneHit(botRays,p,t+1,Math.max(t+9,78),1.06)) { continue; }
+               high=low;
+               best=path.slice();
+               break;
+            }
+            if(high>=1.6) { break; }
+         }
+      }
+   }
+   if(!best) { return; }
+   botSurvival={path:best,tick:botTick};
+   return best.shift();
+}
+
+// Keep steering under a closing gun. A short direct crossing can be
+// evaluated before the slower manoeuvre search when backing away.
+function botRetreatWindow(enemy)
+{
+   if(!_root.sameFrame || !enemy.alive || !enemy.ready || !myTank.ready || !myTank.triggerReleased ||
+      myTank.remoteControlling || enemy.currentWeapon!="bullet" || myTank.currentWeapon!="bullet" ||
+      botPendingShot || botLane || botFieldPlan || botReverseRun<3 || botTick-botLastShot<6 || myTank.bulletsFired!=1 ||
+      botRays.length>3 || botRays.length!=botWideTracks.length || botTips.length ||
+      botZones.length || botUnwantedCrates.length || _root.tacticsShieldActive(enemy)) { return; }
+   var here=botCurrentPose(),s=_root.SCALE,x=enemy._x-here.x,y=enemy._y-here.y;
+   var gap=Math.hypot(x,y)/s,turn=botDifference(botBearing(x,y),myTank._rotation);
+   if(gap<0.68 || gap>1.25 || Math.abs(turn)>16 ||
+      Math.abs(botDifference(botBearing(-x,-y),enemy._rotation))>21 ||
+      !botSightClear(here.x,here.y,enemy._x,enemy._y)) { return; }
+   var d=Math.abs(turn)>myTank.turnSpeed*0.5 ? (turn>0 ? 1 : -1) : 0;
+   var p=botDrivePose(here,-1,d);
+   if(p.blocked || botBendMargin(p,1,true)<1.3 || botFieldRoom(p,1)<1.3) { return; }
+   var wall={checked:0,wall:Infinity};
+   var a=botDirectImpact(enemy,p,botEnemyPaceTrack(enemy,34,0),1,31,wall);
+   if(a<=0 || a>24 || botDirectImpact(enemy,p,botEnemyPaceTrack(enemy,34,0.55),1,31,wall)<=0) { return; }
+   for(var j=2;j<=8;j++) { p=botDrivePose(p,-1,0); if(p.blocked || botBendMargin(p,j,true)<1.15 || botFieldRoom(p,j)<1.15) { return; } }
+   var cmd={move:-1,turn:d,fire:true,direct:true,impact:a,reason:"retreat-shot"};
+   if(!botImmediateReturn(enemy,cmd)) { return cmd; }
+}
+
+
+
+// No caller can spend the last slot on a speculative chase while trapped.
+// Recheck at the actual muzzle after movement arbitration. Count exits
+// from the next cell before the last round is released.
+function botPocketReserve(enemy,cmd)
+{
+   if(!_root.sameFrame || !enemy.alive || myTank.remoteControlling ||
+      myTank.currentWeapon!="bullet" || enemy.currentWeapon!="bullet" ||
+      myTank.bulletsFired!=_root.settingsMaxBullets-1 || botSlotDelay()<45) { return false; }
+   var p=botDrivePose(botCurrentPose(),cmd.move,cmd.turn),s=_root.SCALE;
+   var cell=_root.tacticsCell(myMaze,p.x,p.y);
+   var exits=_root.tacticsExits(myMaze,cell.x,cell.y);
+   // Project exposure before spending the reserve, including cases where
+   // the hull still occupies a junction and both tanks can fire.
+   var contested=enemy.ready && enemy.bulletsFired>0;
+   var longWait=botSlotDelay()>90;
+   var trapped=exits.length<=1;
+   if(!trapped && (botStillTicks>=12 || !contested || !longWait)) { return false; }
+   var gap=Math.hypot(p.x-enemy._x,p.y-enemy._y)/s;
+   if(gap<=0.92 || cmd.impact<=10) { return false; }
+   if(p.blocked || gap>1.9 || !botSightClear(p.x,p.y,enemy._x,enemy._y)) { return trapped; }
+   var hit=botWindowConfirmed(enemy,p,32);
+   if(!hit) { return true; }
+   if(hit<=12) { return false; }
+   var track=botFanTargets(enemy,36),wall={checked:0,wall:Infinity};
+   var covered=0;
+   for(var i=2;i<track.length;i++)
+   {
+      if(botDirectImpact(enemy,p,track[i],1,32,wall)>0) { covered++; }
+   }
+   if(covered<4) { return true; }
+   if(!longWait || !contested) { return false; }
+   // A clear shot at constant speed is not a guaranteed finish. Avoid
+   // counting multiple similar straight forecasts as independent escapes.
+   // Evaluate deliberate turns forward and backward until the intercept.
+   var heading=(enemy._rotation-90)*Math.PI/180;
+   var start={x:enemy._x,y:enemy._y,angle:heading,cos:Math.cos(heading),sin:Math.sin(heading)};
+   var reach=Math.min(33,hit+9);
+   for(var m=-1;m<=1;m+=2)
+   {
+      var missed=0;
+      for(var d=-1;d<=1;d+=2)
+      {
+         var q=start,path=[q];
+         for(var t=1;t<=reach+1;t++)
+         {
+            var z=botDrivePose(q,m,d);
+            if(!z.blocked) { q=z; }
+            path.push(q);
+         }
+         if(botDirectImpact(enemy,p,path,1,reach,wall)<=0) { missed++; }
+      }
+      if(missed==2 || (missed && botSlotDelay()>150)) { return true; }
+   }
+   return covered<6;
+}
+
+// During a reversing duel, compute a short safe steering prefix while
+// the barrel is still rotating. Recheck the shot on the following input.
+function botRetreatPrefix(enemy)
+{
+   if(!_root.sameFrame || !enemy.alive || !enemy.ready || myTank.remoteControlling ||
+      myTank.currentWeapon!="bullet" || enemy.currentWeapon!="bullet" ||
+      botZones.length || botUnwantedCrates.length || botRays.length!=botWideTracks.length ||
+      botLane || botFieldPlan || botRays.length>4 || !enemy.bulletsFired ||
+      _root.tacticsShieldActive(enemy)) { return; }
+   var follow=botRetreatTick==botTick-1 && myTank.bulletsFired==2;
+   if(!follow && (myTank.bulletsFired!=1 || botReverseRun<3 || botTick-botLastShot>6)) { return; }
+   var p=botCurrentPose(),s=_root.SCALE,x=enemy._x-p.x,y=enemy._y-p.y;
+   var gap=Math.hypot(x,y)/s,turn=botDifference(botBearing(x,y),myTank._rotation);
+   if(gap<0.75 || gap>1.25 || Math.abs(turn)>26 || Math.abs(turn)<6 ||
+      Math.abs(botDifference(botBearing(-x,-y),enemy._rotation))>26 ||
+      !botSightClear(p.x,p.y,enemy._x,enemy._y)) { return; }
+   var d=turn>0 ? 1 : -1;
+   for(var t=1;t<=12;t++)
+   {
+      p=botDrivePose(p,-1,t<=2 ? d : 0);
+      if(p.blocked || botBendMargin(p,t,true)<1.08 || botFieldRoom(p,t)<1.08) { return; }
+   }
+   return {move:-1,turn:d,fire:false,reason:"retreat-steer"};
+}
+
+
+// Pursue a sustained lateral run only on a clear approach. Predict from
+// the post-drive muzzle, using the same-frame flight clock. A brake or
+// turn immediately hands control back to the close-combat planner.
+function botSweepRun(enemy)
+{
+   if(!_root.sameFrame || !enemy.alive || botRunTicks<2 || Math.abs(botEnemyLastTurn)>0.3 ||
+      myTank.currentWeapon!="bullet" || enemy.currentWeapon!="bullet" ||
+      myTank.remoteControlling || !myTank.ready || !myTank.triggerReleased ||
+      botPendingShot || botTips.length || botZones.length || botUnwantedCrates.length ||
+      botRays.length!=botWideTracks.length || enemy.bulletsFired || myTank.bulletsFired>1 ||
+      botLane || botFieldPlan || botBreakout || botPocketCommands.length ||
+      botPickupCrate || _root.tacticsShieldActive(enemy)) { return; }
+   var h=botCurrentPose(),s=_root.SCALE,x=enemy._x-h.x,y=enemy._y-h.y;
+   var gap=Math.hypot(x,y)/s,v=Math.hypot(botEnemyVX,botEnemyVY)/s;
+   if(gap<0.82 || gap>2.5 || v<0.028 ||
+      Math.abs(x*botEnemyVY-y*botEnemyVX)<0.52*gap*v*s*s ||
+      Math.abs(botDifference(botBearing(-x,-y),enemy._rotation))<53 ||
+      !botSightClear(h.x,h.y,enemy._x,enemy._y)) { return; }
+   var track=botEnemyPaceTrack(enemy,64,1);
+   var best,high=-Infinity;
+   for(var turn=-1;turn<=1;turn++)
+   {
+      var p=botDrivePose(h,1,turn);
+      if(p.blocked || botEdgeCost(p)>0.04 || botPocketCost(enemy,p.x,p.y)>0) { continue; }
+      var near=Infinity,eta=0,angle=0,aim=0;
+      for(var t=1;t<=64;t++)
+      {
+         var q=track[t],dx=(q.x-p.x)/s,dy=(q.y-p.y)/s;
+         var length=4.5/16+t*_root.BULLETSPEED/50;
+         var a=dx-p.cos*length,b=dy-p.sin*length;
+         var miss=a*a+b*b;
+         if(miss<near) { near=miss;eta=t; }
+         if(!aim && Math.hypot(dx,dy)<=length+0.045) { aim=t; }
+      }
+      if(!aim) { aim=64; }
+      var dest=track[aim];
+      if(!botSightClear(p.x,p.y,dest.x,dest.y)) { continue; }
+      angle=Math.abs(botDifference(botBearing(dest.x-p.x,dest.y-p.y),p.angle*180/Math.PI+90));
+      var fire=near<0.011 && eta<=38 && (!myTank.bulletsFired || botTick-botLastShot>=14);
+      if(angle>84 && !fire) { continue; }
+      var score=fire ? 6-near*150-eta*0.02 : -angle;
+      if(score<=high || !botRushSafe(h,1,turn,15)) { continue; }
+      if(fire)
+      {
+         var line=botProjectedTrail(p,eta);
+         var end=line[eta];
+         if(Math.hypot(end.x-track[eta].x,end.y-track[eta].y)>0.11*s) { continue; }
+         if(myTank.bulletsFired && !(botShotSpread(enemy,p,eta+4).fresh&1)) { fire=false;score=-angle; }
+      }
+      if(score>high) { best={move:1,turn:turn,fire:fire,direct:true,impact:eta};high=score; }
+   }
+   return best;
+}
+
+// Reuse the selected movement when a wall masks the rival. Evaluate
+// ricochets against reachable poses, including reversing out of cover.
+// Never reserve a steering input or displace a survival manoeuvre.
+function botBankNet(enemy,cmd)
+{
+   if(!_root.sameFrame || !enemy.alive || myTank.remoteControlling ||
+      myTank.currentWeapon!="bullet" || enemy.currentWeapon!="bullet" ||
+      !myTank.ready || !myTank.triggerReleased || botPendingShot || botTips.length ||
+      botZones.length || botRays.length!=botWideTracks.length ||
+      botLastShot<0 || botTick-botLastShot<72 ||
+      myTank.bulletsFired>_root.settingsMaxBullets-3 || _root.tacticsShieldActive(enemy)) { return; }
+   var p=botDrivePose(botCurrentPose(),cmd.move,cmd.turn),s=_root.SCALE;
+   var gap=Math.hypot(enemy._x-p.x,enemy._y-p.y)/s;
+   if(p.blocked || gap<1.35 || gap>3.1 || botFieldRoom(p,1)<1.35 ||
+      botSightClear(p.x,p.y,enemy._x,enemy._y)) { return; }
+   var line=botProjectedTrail(p,105),nearest=Infinity;
+   for(var k=1;k<=105;k++)
+   {
+      var q=line[k],dx=(q.x-enemy._x)/s,dy=(q.y-enemy._y)/s;
+      if(k<=84) { nearest=Math.min(nearest,dx*dx+dy*dy); }
+      if(k>5 && _root.tacticsClearance(line,k,p.x,p.y,p.cos,p.sin,s)<1.6) { return; }
+   }
+   if(nearest>0.11) { return; }
+   var paths=botFanTargets(enemy,86),hits=0,fresh=0,count=0,eta=99;
+   for(var i=0;i<paths.length;i++)
+   {
+      for(var t=3;t<=84;t++)
+      {
+         var dest=paths[i][t+1],x=(line[t].x-dest.x)/s,y=(line[t].y-dest.y)/s;
+         if(x*x+y*y>0.023) { continue; }
+         hits|=1<<i;
+         var occupied=false;
+         for(var j=0;j<botRays.length && !occupied;j++)
+         {
+            var r=botRays[j];
+            if(!r.own) { continue; }
+            for(var a=1;a<=t+1 && a+r.offset<=r.end;a++)
+            {
+               var b=r.points[a+r.offset],target=paths[i][a];
+               var u=b.x-target.x,v=b.y-target.y;
+               if(u*u+v*v<0.026*s*s) { occupied=true;break; }
+            }
+         }
+         if(!occupied) { count++;fresh|=1<<i;eta=Math.min(eta,t); }
+         break;
+      }
+   }
+   if(count<3 || !(fresh&3) || !(fresh&476) || eta>60 && count<5) { return; }
+   if(!(hits&32) && !((fresh&28) && (fresh&448))) { return; }
+   return {move:cmd.move,turn:cmd.turn,impact:eta,bank:true,fire:true};
+}
+
+// In a one-cell pocket the far side of the exit can shoot down our
+// lane before our hull can clear the bend. Use the wall opposite that
+// bend as a reflector. Work in exit / side coordinates, never map IDs.
+function botCornerFan(enemy)
+{
+   if(!_root.sameFrame || !enemy.alive || botTick>32 || myTank.remoteControlling ||
+      myTank.currentWeapon!="bullet" || enemy.currentWeapon!="bullet" ||
+      botZones.length || botUnwantedCrates.length || botTips.length ||
+      botRays.length!=botWideTracks.length || _root.tacticsShieldActive(enemy)) { return; }
+   var s=_root.SCALE,h=botCurrentPose();
+   if(botTick<=3 && !botCornerStart && !botRays.length)
+   {
+      var cell=_root.tacticsCell(myMaze,h.x,h.y);
+      var ways=_root.tacticsExits(myMaze,cell.x,cell.y);
+      if(ways.length!=1 || botSightClear(h.x,h.y,enemy._x,enemy._y)) { return; }
+      var fx=ways[0].x-cell.x,fy=ways[0].y-cell.y;
+      var dx=(enemy._x-h.x)/s,dy=(enemy._y-h.y)/s;
+      var side=fx*dy-fy*dx>0 ? 1 : -1;
+      var ux=-side*fy,uy=side*fx;
+      if(Math.abs(dx*fx+dy*fy-1)>0.22 || Math.abs(dx*ux+dy*uy-1)>0.22 ||
+         !botSightClear(h.x+s*fx,h.y+s*fy,enemy._x,enemy._y) ||
+         h.cos*ux+h.sin*uy> -0.5 || h.cos*fx+h.sin*fy>0.35) { return; }
+      botCornerStart={x:h.x,y:h.y,fx:fx,fy:fy,ux:ux,uy:uy,turn:side};
+   }
+   var leg=botCornerStart;
+   if(!leg || leg.done) { return; }
+   if(myTank.bulletsFired>=2 || Math.hypot(h.x-leg.x,h.y-leg.y)>s*0.20 ||
+      botLaneHit(botRays,h,4,13,1.45) || botSightClear(h.x,h.y,enemy._x,enemy._y))
+   { leg.done=true;return; }
+   // The recent friendly muzzle trace overlaps the padded hull for a
+   // few ticks. Never skip those ticks for an incoming enemy shot.
+   for(var i=0;i<botRays.length;i++)
+   {
+      if(!botRays[i].own && botLaneHit([botRays[i]],h,1,3,1.45))
+      { leg.done=true;return; }
+   }
+   var p=botDrivePose(h,0,leg.turn);
+   var forward=p.cos*leg.fx+p.sin*leg.fy,across=p.cos*leg.ux+p.sin*leg.uy;
+   if(p.blocked || across> -0.62 || botFieldRoom(p,1)<1.05) { leg.done=true;return; }
+   var action={move:0,turn:leg.turn,fire:false};
+   if(!myTank.ready || !myTank.triggerReleased || botPendingShot || forward<0.35) { return action; }
+   if(myTank.bulletsFired && leg.first==undefined) { leg.done=true;return; }
+   var line=botProjectedTrail(p,86);
+   for(var t=1;t<line.length;t++)
+   {
+      var q=line[t],x=(q.x-leg.x)/s,y=(q.y-leg.y)/s;
+      var along=leg.fx*x+leg.fy*y,lateral=leg.ux*x+leg.uy*y;
+      if(lateral<0.99) { continue; }
+      var approach=((enemy._x-leg.x)*leg.fx+(enemy._y-leg.y)*leg.fy)/s;
+      // At the opponent's original lateral depth, separate the two
+      // crossings by at least a hull half-width plus a steering margin.
+      // Against a rush, cover the near edge before sweeping deeper.
+      if(along>=(approach<0.9 ? 0.68 : 0.82) && along<1.56 && (!myTank.bulletsFired || along-leg.first>0.27))
+      {
+         action.fire=action.bank=true;action.impact=t;action.split=approach<0.9;
+         action.crossing=along;
+      }
+      break;
+   }
+   return action;
+}
+
+
+
+// Measure round trips, not just movement since the last anchor.
+function botObserveLoop(enemy)
+{
+   var h=botLoopHistory,s=_root.SCALE,p=botCurrentPose();
+   if(!enemy.alive || !_root.sameFrame || myTank.currentWeapon!="bullet" || enemy.currentWeapon!="bullet")
+   { h.length=0;botLoopRoute=undefined;botLooping=false;return; }
+   var prev=h[h.length-1];
+   var travel=prev ? prev.travel+Math.hypot(p.x-prev.x,p.y-prev.y)/s : 0;
+   h.push({x:p.x,y:p.y,travel:travel});
+   if(h.length>56) { h.shift(); }
+   var net=Math.hypot(p.x-h[0].x,p.y-h[0].y)/s;
+   var walked=travel-h[0].travel;
+   botLooping=h.length>=48 && botTick-botLastShot>42 && net<0.46 &&
+      (walked-net>0.3 || net<0.13 && botTick-botLastShot>70);
+}
+
+// Compare interception times along each predicted enemy route. An old
+// round already covering a route makes duplicating it less useful.
+function botPressureAim(enemy,here,drive)
+{
+   if(!myTank.ready || !myTank.triggerReleased || botPendingShot ||
+      myTank.bulletsFired>=_root.settingsMaxBullets-1 || _root.tacticsShieldActive(enemy)) { return; }
+   var s=_root.SCALE,paths=botFanTargets(enemy,66),covered=[],pressed=false;
+   for(var i=0;i<paths.length;i++)
+   {
+      for(var j=0;j<botRays.length;j++)
+      {
+         var r=botRays[j];
+         if(!r.own) { continue; }
+         for(var t=1;t<=64 && t+r.offset<=r.end;t+=2)
+         {
+            var q=r.points[t+r.offset],u=q.x-paths[i][t].x,v=q.y-paths[i][t].y;
+            if(u*u+v*v<0.032*s*s) { covered[i]=true;pressed=true;break; }
+         }
+         if(covered[i]) { break; }
+      }
+   }
+   var best,high=0;
+   for(var d=-1;d<=1;d++)
+   {
+      var p=botDrivePose(here,drive.move,d);
+      if(p.blocked || botFieldRoom(p,1)<1.2 || d!=drive.turn && botLaneHit(botRays,p,2,19,1.35)) { continue; }
+      var trail=botProjectedTrail(p,64),fresh=0,score=0,eta=65,main=false;
+      for(i=0;i<paths.length;i++)
+      {
+         if(covered[i]) { continue; }
+         var miss=Infinity,at;
+         for(t=2;t<=64;t++)
+         {
+            var a=paths[i][t+1],x=trail[t].x-a.x,y=trail[t].y-a.y;
+            if(x*x+y*y<miss) { miss=x*x+y*y;at=t; }
+         }
+         if(miss>0.019*s*s) { continue; }
+         fresh++;eta=Math.min(eta,at);
+         if(i<2 || i==5) { main=true; }
+         score+=(i<2 ? 1.5 : 1)*(1-miss/(0.04*s*s));
+      }
+      if(fresh<3 || !main && !pressed || !main && fresh<4) { continue; }
+      score-=eta*0.022;
+      if(score<=high) { continue; }
+      var direct=botSightClear(p.x,p.y,enemy._x,enemy._y) &&
+         (enemy._x-p.x)*p.cos+(enemy._y-p.y)*p.sin>0;
+      best={move:drive.move,turn:d,fire:true,direct:direct,bank:!direct,impact:eta,reason:pressed ? "cross-pressure" : "loop-shot"};
+      high=score;
+   }
+   return best;
+}
+
+function botBreakLoop(enemy,order,standing)
+{
+   if(!enemy.alive || !botLoopHistory.length || botTips.length || botZones.length ||
+      botUnwantedCrates.length || myTank.remoteControlling || botRays.length!=botWideTracks.length ||
+      order.fire || botTick-botLastShot<18 || botTick<65)
+   { botLoopRoute=undefined;return; }
+   var here=botCurrentPose(),s=_root.SCALE,gap=Math.hypot(here.x-enemy._x,here.y-enemy._y)/s;
+   if(gap<1.12 || gap>3.2 || botLaneHit(botRays,here,1,12,1.35))
+   { botLoopRoute=undefined;return; }
+   var route=botLoopRoute;
+   if(route && (route.tick!=botTick-1 || route.rounds!=enemy.bulletsFired ||
+      !botLaneCheck(here,route.path,0,route.path.length+12))) { route=botLoopRoute=undefined; }
+   if(!route && !botLooping && !(myTank.bulletsFired && botTick-botLastShot>=24 && botTick%4==0)) { return; }
+   var drive=route ? route.path[0] : order.action;
+   var aim=botPressureAim(enemy,here,drive);
+   // A changed firing angle must still allow the remaining escape.
+   if(aim && aim.turn!=drive.turn && (botFieldPlan || botLane || route))
+   {
+      var tail=route ? route.path.slice(1) : botFieldPlan ? botFieldPlan.path.slice() : botLane.commands.slice(botLane.index);
+      tail.unshift(aim);
+      if(!botLaneCheck(here,tail,0,Math.max(24,tail.length+6))) { aim=undefined; }
+   }
+   if(aim && (botLooping || route || aim.reason=="cross-pressure") &&
+      botGuardCrates(enemy,aim,standing,true)==aim)
+   { botLoopRoute=undefined;return aim; }
+   if(!route && botLooping && !botFieldPlan && botTick>=botLoopRetry)
+   {
+      botLoopRetry=botTick+7;
+      // Protect a clear firing lane. Do not trade it for distance travelled.
+      var hasLine=botSightClear(here.x,here.y,enemy._x,enemy._y);
+      var high=0.48,best,originRisk=botBlindRisk(here.x,here.y);
+      for(var m=-1;m<=1;m+=2)
+      {
+         for(var d=-1;d<=1;d++)
+         for(var pivot=0;pivot<=16;pivot+=8)
+         {
+            var p=here,path=[];
+            for(var t=1;t<=32;t++)
+            {
+               var turn=t<=Math.max(8,pivot) ? d : 0; var move=t<=pivot ? 0 : m;
+               p=botDrivePose(p,move,turn);
+               if(p.blocked || botFieldRoom(p,t)<1.16) { break; }
+               path.push({move:move,turn:turn,fire:false,reason:"loop-flank"});
+               if(t<pivot+8 || t%4 || botLaneHit(botRays,p,t+1,t+16,1.35)) { continue; }
+               var angle=Math.abs(botDifference(botBearing(enemy._x-p.x,enemy._y-p.y),p.angle*180/Math.PI+90));
+               var open=botSightClear(p.x,p.y,enemy._x,enemy._y);
+               if(hasLine && !open || open && enemy.ready && angle>40) { continue; }
+               var reach=Math.hypot(p.x-enemy._x,p.y-enemy._y)/s;
+               if(reach<0.98 || reach>gap+0.6) { continue; }
+               var score=Math.hypot(p.x-here.x,p.y-here.y)/s+(open ? 0.55 : 0)+0.35*(1-angle/90);
+               score+=0.65*(gap-reach);
+               if(!open && reach>gap+0.12) { continue; }
+               score-=botPocketCost(enemy,p.x,p.y)+botBlindRisk(p.x,p.y)-originRisk;
+               if(score>high && botLaneExposure(here,enemy,path,0)<0.16 && botLaneCheck(here,path,0,t+14))
+               { high=score;best=path.slice(); }
+            }
+         }
+      }
+      if(best) { route=botLoopRoute={path:best,rounds:enemy.bulletsFired}; }
+   }
+   if(!route) { return; }
+   var cmd=route.path.shift();
+   if(botGuardCrates(enemy,cmd,standing,true)!=cmd) { botLoopRoute=undefined;return; }
+   route.tick=botTick;
+   if(!route.path.length) { botLoopRoute=undefined; }
+   return cmd;
+}
+
+

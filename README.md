@@ -2,7 +2,7 @@
 
 [简体中文](#zh) · [English](#english)
 
-**[v1.1.0 更新说明 / Release notes](docs/CHANGELOG.md)** · 60 Hz Dot · 七模型评分 · 一代决策升级
+**[v1.2.0 更新说明 / Release notes](docs/CHANGELOG.md)** · 60 Hz 中盘压制 · 实时风险 · 综合评分
 
 <a id='zh'></a>
 

@@ -73,6 +73,10 @@ export function step(message,observeOrders){
     // requests keep the numeric sequence field and old recordings still load.
     root.bulletReceipt=head[2]==='1' && remote===0 && /^b-?\d+$/.test(head[11]) ? Number(head[11].slice(1)) : undefined;
     root.sameFrame=head[16]==='live';
+    // Slot 10 is the previous native mask, not a queued move. Only Gen1
+    // consumes it. Wall, HUD and old delayed sessions keep their semantics.
+    root.appliedDrive=root.sameFrame && head[2]==='1' && remote===0 &&
+        /^\d+$/.test(head[10]) ? Number(head[10])&15 : undefined;
     root.pendingInput=root.sameFrame?0:Number(head[13])&15;
     updateTank(tanks[0],left,root.SCALE);
     updateTank(tanks[1],right,root.SCALE);
@@ -117,6 +121,29 @@ export function step(message,observeOrders){
     return [remote===2 && +head[11]>0 ? +head[11] : tick,buttons,me.currentWeapon,remote,me._rotation,root.lastDecision||''].join(',');
 }
 if(parentPort && !workerData?.inlineWall)parentPort.on('message',message=>{
+    if(message?.warmGen1===true && !session){warmGen1();return;}
     try{parentPort.postMessage(step(message));}
     catch(error){parentPort.postMessage({error:error.stack});}
 });
+
+// Exercise expensive first-use code in a disposable arena while the host
+// keeps a spare worker. No training positions or live state survive this.
+function warmGen1(){
+    const map=Array(6).fill('100,100,100,110').join(';');
+    const tankRow=(x,y,a,count)=>[x,y,a,1,'bullet',count,1,1,0,0,0,'none',0,0,0,0,50/30,50/48,360/86,27.5].join(',');
+    try{
+        for(let i=1;i<=44;i++){
+            const row=[['AI',i,1,0,50,5,'self',0,0,0,0,'b-1',-1,0,'',0,'live'].join(','),
+                i===1?map:'',i===1?'-30,-40;30,-40;-30,40;30,40':'',
+                tankRow(86,80,4*i,0),tankRow(185-i,105,-90,i>20?4:i>10?1:0)];
+            const bullet=(id,x,y,vx,vy)=>row.push(['bullet'+id,0,x,y,0,x,y,vx/3,vy/3,600-i,0,1,1].join(','));
+            if(i>10)bullet(1,180-1.875*i,80,-1.875,0);
+            if(i>20){
+                bullet(2,101,1.875*(i-12),0,1.875);
+                bullet(3,73,158-1.875*(i-20),0,-1.875);
+                bullet(4,1.875*(i-18),64,1.875,0);
+            }
+            step(row.join('|'));
+        }
+    }finally{session=undefined;}
+}

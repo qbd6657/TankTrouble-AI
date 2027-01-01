@@ -32,7 +32,7 @@ function test([s,maze,pos],swap,id){
   const out=agents.map(({step},i)=>{
    if(tanks[i].dead || (!legacy && delayed && launch && frame<launch[i]-1))return [0,tanks[i].a];
    const t=performance.now();
-   const a=step([['AI',frame,1-i,i,s,5,'self',id,0,0,0,delayed?0:'b'+tanks[i].receipt,tanks[i].veto,delayed?tanks[i].cmd&15:0,'',0,delayed?'':'live'].join(','),!tanks[i].init?grid:'',!tanks[i].init?hull:'',...rows].join('|')).split(',');
+   const a=step([['AI',frame,1-i,i,s,5,'self',id,0,0,delayed?0:tanks[i].cmd,delayed?0:'b'+tanks[i].receipt,tanks[i].veto,delayed?tanks[i].cmd&15:0,'',0,delayed?'':'live'].join(','),!tanks[i].init?grid:'',!tanks[i].init?hull:'',...rows].join('|')).split(',');
    tanks[i].init=true;if(!i)times.push(performance.now()-t); return [+a[1],+a[4]];
   });
   if(!tanks.every(t=>t.init))continue;
